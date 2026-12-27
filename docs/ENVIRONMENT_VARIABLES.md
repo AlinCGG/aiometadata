@@ -604,6 +604,11 @@ These caps bound the per-process heap used by module-level caches. The defaults 
 - **Description**: Number of items per catalog page
 - **Example**: `CATALOG_LIST_ITEMS_SIZE=30`
 
+### `CATALOG_SHUFFLE_MAX_ITEMS`
+- **Default**: `500`
+- **Description**: How many titles of a catalog "Randomize Order" reads and shuffles as one list. A higher number mixes in more of a long catalog, and makes its first load slower.
+- **Example**: `CATALOG_SHUFFLE_MAX_ITEMS=1000`
+
 ### `MAX_CATALOGS`
 - **Optional**: Yes
 - **Default**: Unset (no limit)

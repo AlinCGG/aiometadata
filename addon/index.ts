@@ -50,6 +50,7 @@ const { normalizeTvdbListRecord, enrichTvdbListRecords } = require("./utils/tvdb
 const { resolveTmdbDiscoverApiKey, resolveTvdbDiscoverApiKey, normalizeTmdbDiscoverType, normalizeTvdbDiscoverType, toTvdbCountryCode } = require("./utils/discoverParams");
 const { normalizeRedirectUri } = require("./utils/oauthRedirect");
 const { shuffleMetas } = require("./utils/mergedCatalog");
+const { readWholeCatalog, shuffledPage } = require("./utils/wholeShuffle");
 const { isLandscapeCatalogConfig } = require("./utils/catalogPosterShape");
 const { getFavorites, getWatchList } = require("./lib/getPersonalLists");
 const { resolveDynamicTmdbDiscoverParams } = require('./lib/tmdbDiscoverDateTokens');
@@ -5225,6 +5226,8 @@ const catalogRoute = async function (req, res) {
     // Set by any branch whose handler already ran applyCatalogFilters internally
     // (external addon catalogs filter before computing their pagination cursor).
     let filtersAlreadyApplied = false;
+    // Set where the whole catalog was shuffled, so its page is not shuffled again.
+    let shuffledWhole = false;
 
       if (cleanId === 'search' || cleanId === 'gemini.search' || cleanId === 'people_search') {
       let originalSearchId = null;
@@ -5424,7 +5427,24 @@ const catalogRoute = async function (req, res) {
     const readPage = (page, skipOverride) =>
       cacheWrapper(userUUID, keyForPage(page), () => runCatalogPage(page, skipOverride), cacheOptions);
 
-    if (catalogFiltersActive({ config, catalogConfig, cleanId }) && req.params.forJellyfin === '1') {
+    if (catalogConfig?.randomizePerPage && req.params.forJellyfin !== '1') {
+      const { viewerProfile } = require('./lib/jellyfin/viewer');
+      const { accountOwner } = require('./lib/accounts');
+      const audience = cursorAudience(viewerProfile() || accountOwner(config), config._ratingOverride, requestTags);
+      const orderKey = `${userUUID}:${cleanId}:${actualType}:${genreName}:${stableStringify(audience)}`;
+      const maxItems = parseInt(process.env.CATALOG_SHUFFLE_MAX_ITEMS || '500', 10) || 500;
+      const metas = await shuffledPage(orderKey, legacySkip || 0, catalogPageSize, async () => {
+        const all = await readWholeCatalog(
+          async (page) => (await readPage(page, (page - 1) * catalogPageSize))?.metas || [],
+          maxItems
+        );
+        // Filtered before the pages are cut, so that each one is full.
+        return applyCatalogFilters(all, { type: actualType, config, catalogConfig, cleanId });
+      });
+      responseData = { metas };
+      filtersAlreadyApplied = true;
+      shuffledWhole = true;
+    } else if (catalogFiltersActive({ config, catalogConfig, cleanId }) && req.params.forJellyfin === '1') {
       const read = await readPage(catalogPage, legacySkip);
       const raw = read?.metas || [];
       responseData = { metas: await applyCatalogFilters(raw, { type: actualType, config, catalogConfig, cleanId }), rawLength: raw.length, ...(read?.partial ? { partial: true } : {}) };
@@ -5498,7 +5518,7 @@ const catalogRoute = async function (req, res) {
 
 
 
-    if (catalogConfig?.randomizePerPage && Array.isArray(responseData?.metas) && responseData.metas.length > 1) {
+    if (catalogConfig?.randomizePerPage && !shuffledWhole && Array.isArray(responseData?.metas) && responseData.metas.length > 1) {
       responseData = req.params.forJellyfin === '1'
         ? { ...responseData, randomize: true }
         : { ...responseData, metas: shuffleMetas(responseData.metas) };
