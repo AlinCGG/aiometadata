@@ -604,10 +604,19 @@ These caps bound the per-process heap used by module-level caches. The defaults 
 - **Description**: Number of items per catalog page
 - **Example**: `CATALOG_LIST_ITEMS_SIZE=30`
 
-### `CATALOG_SHUFFLE_MAX_ITEMS`
-- **Default**: `500`
-- **Description**: How many titles of a catalog "Randomize Order" reads and shuffles as one list. A higher number mixes in more of a long catalog, and makes its first load slower.
-- **Example**: `CATALOG_SHUFFLE_MAX_ITEMS=1000`
+### Randomize Order in Stremio
+
+The first page loads a list of unique titles, including for custom addons, StremThru and merged catalogs. Redis stores that list. Each new first page reapplies the viewer's filters and shuffles the list. Later pages use the same order in the same server process for up to six hours or until the next first page. With multiple instances, use sticky sessions. Jellyfin keeps its own pagination.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `CATALOG_SHUFFLE_MAX_ITEMS` | `500` | Maximum unique titles per list before filtering. Titles beyond the limit cannot appear. Raise it to include longer catalogs at the cost of more requests and memory. |
+| `CATALOG_SHUFFLE_TTL` | `21600` | Redis lifetime in seconds. An expired or missing list loads on demand. Set to `0` to rebuild on every first page. |
+| `CATALOG_SHUFFLE_REFRESH_AFTER` | `3600` | Age in seconds when the next first page serves the cached list and starts a background refresh. Set to `0` to disable. If at least as long as the TTL, the regular refresh-ahead window applies. |
+
+With the defaults, opening a row after one hour triggers an update while the cached titles appear immediately. Once the update succeeds, reopening the row includes new titles in the draw. They can land on any page. A refresh leaves a scroll in progress alone. No requests are made for idle rows. The provider may have its own cache.
+
+Refreshes use `CATALOG_REFRESH_AHEAD_ENABLED`, its concurrency limit and Redis locks. An empty or explicitly incomplete refresh leaves the existing copy in place until expiry. The limit applies to a merged catalog as a whole. An addon must support pagination for titles beyond its first response to be available.
 
 ### `MAX_CATALOGS`
 - **Optional**: Yes

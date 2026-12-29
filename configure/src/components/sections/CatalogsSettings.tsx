@@ -3881,7 +3881,7 @@ const SortableCatalogItem = React.memo(({ catalog, onEditDiscover, onCustomize, 
               </Button>
             </TooltipTrigger>
             <TooltipContent>
-              <p>{catalog.randomizePerPage && catalog.enabled ? 'Randomized per page' : 'Original order'}</p>
+              <p>{catalog.randomizePerPage && catalog.enabled ? 'Randomized across pages in Stremio' : 'Original order'}</p>
             </TooltipContent>
           </Tooltip>
 

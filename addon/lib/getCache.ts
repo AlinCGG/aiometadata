@@ -575,7 +575,11 @@ async function cacheWrapInternal(key: string, method: () => Promise<any>, ttl: n
 
             if (wantsRefreshAhead) {
               try {
-                if (isDueForRefresh(pttlMs, ttl) && wasCachedAtNominalTtl(resultClassifier, parsed, key)) {
+                const after = options.refreshAfterSeconds;
+                const due = after > 0 && after < ttl
+                  ? pttlMs > 0 && pttlMs <= (ttl - after) * 1000
+                  : isDueForRefresh(pttlMs, ttl);
+                if (due && wasCachedAtNominalTtl(resultClassifier, parsed, key)) {
                   runRefreshAhead(versionedKey, async () => {
                     const fresh = await method();
                     if (fresh === null || fresh === undefined) return false;
@@ -1807,7 +1811,8 @@ async function cacheWrapCatalog(userUUID: string, catalogKey: string, method: ()
     },
   };
 
-  const result = cachingDisabled
+  // A shuffle rebuild has its own lifetime. Keep projections but skip the older page cache.
+  const result = cachingDisabled || options.freshCatalog
     ? normalizeReleaseAvailabilityInPayload(await method())
     : await cacheWrap(key, async () => {
         return normalizeReleaseAvailabilityInPayload(await method());

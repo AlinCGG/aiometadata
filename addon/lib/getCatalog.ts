@@ -13,6 +13,7 @@ import { getFlixPatrolMetas } from "../utils/flixpatrolUtils.js";
 import { fetchResume, parseResumeItems, fetchListPage, parseListItems, fetchPickItems, parsePickItems, publicMetaDBListType, publicMetaDBListId, WATCHLIST_CATALOG_ID } from "../utils/publicmetadbUtils.js";
 import { mapWithLimit } from "../utils/concurrency.js";
 import { envInt } from '../utils/envNumber';
+import { readShuffleSources, type Pool, type SourceReader } from '../utils/wholeShuffle';
 import { MERGED_CATALOG_MODE, mergeModeOf } from './collectionBuilder/mergeModes';
 import { sourceFilterOptions, sourceForFilter } from './collectionBuilder/mergeSourceFilter';
 const anilist = require('./anilist');
@@ -3624,26 +3625,16 @@ async function buildCatalogCacheArgs(
   return applyCatalogKeyStamps(args, catalogId, catCfg, config);
 }
 
-async function getMergedCatalog(
-  type: string,
-  catalogId: string,
-  genre: string,
-  page: number,
-  language: string,
-  config: UserConfig,
-  userUUID: string,
-  includeVideos: boolean = false,
-  skip?: number
-): Promise<any[]> {
+function mergedPlan(catalogId: string, genre: string, config: UserConfig) {
   const catalogConfig = config.catalogs?.find((c: any) => c.id === catalogId);
   if (!catalogConfig) {
     logger.warn(`[Merged] Catalog config not found for ${catalogId}`);
-    return [];
+    return null;
   }
   const sources = (catalogConfig as any).metadata?.mergedSources;
   if (!sources || sources.length === 0) {
     logger.warn(`[Merged] No sources defined for ${catalogId}`);
-    return [];
+    return null;
   }
   const mergeMode = mergeModeOf((catalogConfig as any).metadata?.mergeMode, MERGED_CATALOG_MODE);
   // A merge filtered by source serves the source its filter names on its own, unfiltered; None is the whole merge.
@@ -3669,6 +3660,111 @@ async function getMergedCatalog(
   const validSources = picked
     ? usableSources.filter((s: any) => s.catalogId === picked.catalogId && s.catalogType === picked.catalogType)
     : usableSources;
+  return { catalogConfig, validSources, mergeMode, sourceGenre };
+}
+
+/** A snapshot uses private offsets instead of borrowing the viewer's live pagination cursors. */
+export async function loadShuffleSources(
+  type: string, catalogId: string, genre: string, language: string, config: UserConfig, userUUID: string, limit: number
+): Promise<Pool> {
+  const merged = catalogId.startsWith('merged.');
+  const plan = merged ? mergedPlan(catalogId, genre, config) : {
+    validSources: [{ catalogId, catalogType: type }], mergeMode: 'sequential', sourceGenre: genre,
+  };
+  if (!plan?.validSources.length) return { metas: [] };
+
+  const { validSources, mergeMode, sourceGenre } = plan;
+  const owner = accountOwner(config);
+  const batchSize = envInt('CATALOG_LIST_ITEMS_SIZE', 20, 1);
+  const readers: SourceReader[] = validSources.map((src: any): SourceReader => {
+    const { catalogId: id, catalogType: srcType } = src;
+    const srcConfig = merged ? viewerConfigFor(config, owner, id) : config;
+    const entry = srcConfig.catalogs?.find((c: any) => c.id === id && c.type === srcType);
+    let effectiveGenre = sourceGenre;
+    const externalIds = new Set<string>();
+    return async (page, offset) => {
+      if (page === 1 && merged && !effectiveGenre) {
+        effectiveGenre = await hiddenCatalogGenre(config, userUUID, id, srcType) || '';
+      }
+      let metas: any[] = [];
+      let advance: number;
+      let partial = false;
+      if (id.startsWith('custom.') || id.startsWith('stremthru.')) {
+        const url = entry?.sourceUrl || entry?.source;
+        if (!url) throw new Error('Missing external catalog source');
+        // Fetch a fresh list only on a pool miss or refresh. Per-title enrichment stays cached.
+        const batch = await fetchStremThruCatalog(url, offset, effectiveGenre, true);
+        advance = batch.length;
+        // An addon can repeat its first page or overlap the preceding batch. Count raw rows
+        // for its next skip but avoid enriching the same title twice.
+        const items = [];
+        for (const item of batch) {
+          if (!item?.id || externalIds.has(item.id)) continue;
+          externalIds.add(item.id);
+          items.push(item);
+          if (items.length >= limit) break;
+        }
+        const upstreamArt = entry.metadata?.useUpstreamArt === true;
+        for (let i = 0; i < items.length; i += batchSize) {
+          const chunk = items.slice(i, i + batchSize);
+          const parse = () => parseStremThruItems(chunk, srcType, effectiveGenre, language, srcConfig, false, { upstreamArt });
+          metas.push(...await readCatalogItemsPage(srcConfig, chunk, `${language}:${upstreamArt ? 'upstreamArt' : 'art'}`, parse));
+        }
+      } else {
+        const args = await buildCatalogCacheArgs(id, srcType, page, effectiveGenre, srcConfig);
+        const result = await cacheWrapCatalog(userUUID, `${id}:${srcType}:${stableStringify(args)}`, async () => {
+          const result = await getCatalog(srcType, language, page, id, effectiveGenre, srcConfig, userUUID);
+          return { ...result, ...pageMarks(result.metas) };
+        }, { config: srcConfig, freshCatalog: true });
+        metas = result?.metas || [];
+        advance = metas.length;
+        partial = !!result?.partial || !!result?.error;
+      }
+      if (merged) metas = metas.map(meta => ({ ...meta, _artSource: `${id}:${srcType}` }));
+      return { metas, advance, partial };
+    };
+  });
+
+  const pool = await readShuffleSources(readers, mergeMode, limit);
+  if (merged && sourceGenre && sourceGenre !== 'None') pool.metas = filterMetasByGenre(pool.metas, sourceGenre);
+  return pool;
+}
+
+/** External sources normally apply their own filters before the merged catalog's filters. */
+export async function filterShufflePool(metas: any[], context: any): Promise<any[]> {
+  const { applyCatalogFilters, catalogFiltersActive } = require('../utils/catalogFilters.js');
+  const { config, cleanId } = context;
+  if (cleanId.startsWith('merged.')) {
+    const owner = accountOwner(config);
+    const external = new Set(metas.map(m => m._artSource).filter(key => /^(custom|stremthru)\./.test(key)));
+    for (const source of external) {
+      const entry = config.catalogs?.find((c: any) => `${c.id}:${c.type}` === source);
+      if (!entry) continue;
+      const options = {
+        type: entry.type, config: viewerConfigFor(config, owner, entry.id), catalogConfig: entry, cleanId: entry.id,
+      };
+      if (!catalogFiltersActive(options)) continue;
+      const allowed = new Set(await applyCatalogFilters(metas.filter(m => m._artSource === source), options));
+      metas = metas.filter(m => m._artSource !== source || allowed.has(m));
+    }
+  }
+  return applyCatalogFilters(metas, context);
+}
+
+async function getMergedCatalog(
+  type: string,
+  catalogId: string,
+  genre: string,
+  page: number,
+  language: string,
+  config: UserConfig,
+  userUUID: string,
+  includeVideos: boolean = false,
+  skip?: number
+): Promise<any[]> {
+  const plan = mergedPlan(catalogId, genre, config);
+  if (!plan) return [];
+  const { catalogConfig, validSources, mergeMode, sourceGenre } = plan;
   if (validSources.length === 0) return [];
 
   const { applyCatalogFilters } = require('../utils/catalogFilters.js');

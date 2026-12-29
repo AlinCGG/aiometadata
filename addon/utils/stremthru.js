@@ -152,7 +152,7 @@ function _createFallbackMeta(item, language, config) {
 
 // --- Exported Functions ---
 
-async function fetchStremThruCatalog(catalogUrl, skip = 0, genre) {
+async function fetchStremThruCatalog(catalogUrl, skip = 0, genre, strict = false) {
   try {
     let url = catalogUrl;
     
@@ -168,13 +168,16 @@ async function fetchStremThruCatalog(catalogUrl, skip = 0, genre) {
     }
     
     const data = await _makeRequest(url);
-    if (!data || !data.metas) {
+    if (!Array.isArray(data?.metas)) {
+      if (strict) throw new Error('Invalid external catalog response');
       logger.warn(`Invalid response format from ${catalogUrl}`);
       return [];
     }
     logger.debug(`Successfully fetched ${data.metas.length} items from catalog (skip: ${skip}, genre: ${genre || 'all'})`);
     return data.metas;
   } catch (err) {
+    // Some addons return 404 for a skip past the end. Other errors must not truncate a cached list.
+    if (strict && !(skip > 0 && err.response?.status === 404)) throw err;
     return [];
   }
 }
