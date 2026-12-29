@@ -95,9 +95,9 @@ let dispatcher: any;
 if (SOCKS_PROXY_URL) {
   try {
     const proxyUrlObj = new URL(SOCKS_PROXY_URL);
-    if (proxyUrlObj.protocol === 'socks5:' || proxyUrlObj.protocol === 'socks4:') {
+    if (proxyUrlObj.protocol === 'socks5:') {
       dispatcher = socksProxyDispatcher(proxyUrlObj);
-      consola.info(`[TMDB] SOCKS proxy is enabled for undici via fetch-socks.`);
+      consola.info(`[TMDB] SOCKS proxy is enabled for undici.`);
     } else {
       console.error(`[TMDB] Unsupported proxy protocol: ${proxyUrlObj.protocol}. Falling back.`);
       dispatcher = null;
@@ -516,6 +516,14 @@ export async function tvInfo(params: any, config: UserConfig) {
     makeTmdbRequest(`/tv/${id}`, getApiKey(config), normalizedQueryParams, 'GET', null, config),
     tmdbApiTtl()
   );
+}
+
+export async function alternativeTitles(kind: 'movie' | 'tv', id: number | string, config: UserConfig): Promise<string[]> {
+  const found = await cachedTmdb(`tmdb:${kind}:alternative_titles:${id}`, () =>
+    makeTmdbRequest(`/${kind}/${id}/alternative_titles`, getApiKey(config), {}, 'GET', null, config),
+    tmdbApiTtl()
+  );
+  return (found?.titles ?? found?.results ?? []).map((one: any) => one?.title).filter(Boolean);
 }
 
 export async function movieRecommendations(params: any, config: UserConfig) {
@@ -1182,6 +1190,7 @@ module.exports = {
   hasTmdbKey,
   tmdbKeyId,
   makeTmdbRequest,
+  alternativeTitles,
   movieRecommendations,
   tvRecommendations,
   movieInfo,
