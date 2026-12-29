@@ -499,6 +499,9 @@ export function Header() {
             <p className="text-md text-muted-foreground mt-1">
               Your one-stop-shop for Stremio metadata.
             </p>
+            <p className="text-xs font-semibold text-primary mt-1">
+              Alin's fork: whole-catalog shuffle
+            </p>
           </div>
         </div>
 
