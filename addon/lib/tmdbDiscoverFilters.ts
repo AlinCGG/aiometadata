@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-AIOMetadata-FSL-linking
 // Copyright (C) 2021-2026 cedya77 and AIOMetadata contributors, see NOTICE
 import { mapWithConcurrency } from '../utils/concurrency';
+import { envInt } from '../utils/envNumber';
+
+export const TMDB_DISCOVER_PAGE_SIZE = 20;
 
 export interface DiscoverFilters {
   requireGenres: boolean;
@@ -23,22 +26,61 @@ export function hasLocalFilters(filters: DiscoverFilters): boolean {
   return filters.requireGenres || filters.ratings.length > 0;
 }
 
-// Discover TV doesn't expose a certification filter. Check the cached country
-// ratings only for explicit selections, after cheaper filters have run.
-export async function filterDiscoverItems<T extends { id: number; genre_ids?: number[] }>(
+// Limit cold detail and rating lookups, including in the first-page preview.
+export function discoverScanLimit(page: number, filters: DiscoverFilters): number {
+  const limit = page + envInt('TMDB_RUNTIME_FILTER_EXTRA_PAGES', 20, 0);
+  return hasLocalFilters(filters) ? Math.min(limit, page * 3) : limit;
+}
+
+interface GenreFields {
+  genre_ids?: unknown;
+  genreIds?: unknown;
+  genres?: unknown;
+}
+
+function isGenreId(value: unknown): boolean {
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) value = Number(value);
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function isGenreName(value: unknown): boolean {
+  return typeof value === 'string' && !!value.trim()
+    && !/^(?:unknown(?: genre)?|none|null|undefined|n\/a|0+)$/i.test(value.trim());
+}
+
+// Discover normally returns genre_ids, while title details use genres.
+// A missing field or an unavailable response is not evidence of an empty list.
+function genreState(item: GenreFields | null | undefined): boolean | undefined {
+  const { genre_ids, genreIds, genres } = item ?? {};
+  const ids = [genre_ids, genreIds].filter(Array.isArray);
+  if (ids.some(list => list.some(isGenreId))) return true;
+  if (Array.isArray(genres)) {
+    return genres.some(g => isGenreId(g) || isGenreName(g) || isGenreId(g?.id) || isGenreName(g?.name));
+  }
+  return ids.length ? false : undefined;
+}
+
+export async function filterDiscoverItems<T extends GenreFields & { id: number }>(
   items: T[],
   filters: DiscoverFilters,
-  readRatings: (id: string) => Promise<{ results?: Array<{ iso_3166_1: string; rating: string }> }>
+  readRatings: (id: string) => Promise<{ results?: Array<{ iso_3166_1: string; rating: string }> }>,
+  readDetails: (id: number) => Promise<GenreFields | null>
 ): Promise<T[]> {
-  const candidates = filters.requireGenres
-    ? items.filter(item => Array.isArray(item.genre_ids) && item.genre_ids.some(id => Number.isInteger(id) && id > 0))
-    : items;
-  if (!filters.ratings.length) return candidates;
-  const matches = await mapWithConcurrency(candidates, 4, async item => {
+  if (!hasLocalFilters(filters)) return items;
+  const matches = await mapWithConcurrency(items, 4, async item => {
+    if (filters.requireGenres && !genreState(item)) {
+      // Only ambiguous or empty Discover rows need the cached title details.
+      try {
+        if (genreState(await readDetails(item.id)) === false) return false;
+      } catch {
+        // Keep the title on a temporary details failure. Still enforce ratings.
+      }
+    }
+    if (!filters.ratings.length) return true;
     const data = await readRatings(String(item.id));
     return data?.results?.some(entry =>
       entry.iso_3166_1 === filters.country && filters.ratings.includes(entry.rating)
     );
   });
-  return candidates.filter((_, index) => matches[index]);
+  return items.filter((_, index) => matches[index]);
 }

@@ -38,7 +38,7 @@ import { fetchLumiereList, lumiereApiBase, lumiereListOf } from '../utils/lumier
 const { getSetting }: any = require('./settingsService');
 const { resolveSeriesRuntime }: any = require('./tmdbSeriesRuntime');
 import { tmdbDropdownOptions, withTmdbDropdown } from './collectionBuilder/tmdbDiscoverOptions';
-import { filterDiscoverItems, hasLocalFilters, localDiscoverFilters, type DiscoverFilters } from './tmdbDiscoverFilters';
+import { TMDB_DISCOVER_PAGE_SIZE, discoverScanLimit, filterDiscoverItems, hasLocalFilters, localDiscoverFilters, type DiscoverFilters } from './tmdbDiscoverFilters';
 import { resolveDynamicTmdbDiscoverParams } from './tmdbDiscoverDateTokens.js';
 import { roundRobinInterleaveTagged, mergedDedupKey, filterMetasByGenre, normalizeGenreKey } from '../utils/mergedCatalog.js';
 const { getTvmazeScheduleCatalog } = require('./tvmazeScheduleCatalog');
@@ -1474,7 +1474,6 @@ async function getTmdbAndMdbListCatalog(type: string, id: string, genre: string,
   }
 }
 
-const TMDB_DISCOVER_PAGE_SIZE = 20;
 // TMDB serves at most 500 pages of 20, whatever total it reports.
 const TMDB_MAX_LISTED = 500 * TMDB_DISCOVER_PAGE_SIZE;
 
@@ -1498,19 +1497,23 @@ async function filteredDiscoverPage(opts: {
   const { page: _page, ...shape } = parameters;
   const signature = createHash('md5').update(JSON.stringify([mediaType, shape, runtimeGte, runtimeLte, filters])).digest('hex').slice(0, 16);
   const wanted = page * TMDB_DISCOVER_PAGE_SIZE;
-  // Keep cold TV rating lookups bounded even for a very rare rating.
-  const scanLimit = page + envInt('TMDB_RUNTIME_FILTER_EXTRA_PAGES', 20, 0);
-  const lastScanned = hasLocalFilters(filters) ? Math.min(scanLimit, page * 3) : scanLimit;
+  const lastScanned = discoverScanLimit(page, filters);
+  const version = filters.requireGenres ? 'v3' : 'v2';
 
   const kept: number[] = [];
   let ended = false;
   // TMDB discover serves no page past its 500th, so the scan ends there however many pages TMDB says it has.
   for (let tmdbPage = 1; kept.length < wanted && tmdbPage <= Math.min(lastScanned, 500); tmdbPage++) {
-    const chunk = await cacheWrapGlobal(`tmdb-discover-filtered:v2:${signature}:${tmdbPage}`, async () => {
+    const chunk = await cacheWrapGlobal(`tmdb-discover-filtered:${version}:${signature}:${tmdbPage}`, async () => {
       const discover = mediaType === 'movie' ? moviedb.discoverMovie : moviedb.discoverTv;
       const response = await discover({ ...parameters, page: tmdbPage }, config);
       if (!response || !Array.isArray(response.results)) throw new Error(`TMDB discover page ${tmdbPage} came back without results`);
-      const candidates = await filterDiscoverItems(response.results, filters, id => moviedb.tvContentRatings(id, config));
+      const readDetails = mediaType === 'movie' ? moviedb.movieInfo : moviedb.tvInfo;
+      const candidates = await filterDiscoverItems(
+        response.results, filters,
+        id => moviedb.tvContentRatings(id, config),
+        id => readDetails({ id, language: parameters.language }, config)
+      );
       const checked = await mapWithLimit(candidates, async (item: any) => {
         if (runtimeGte === null && runtimeLte === null) return item.id;
         try {

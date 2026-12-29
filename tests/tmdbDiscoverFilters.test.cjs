@@ -14,7 +14,7 @@ test('default catalogs preserve genre, order and all items with no TV rating loo
   assert.equal(withTmdbDropdown(params, false, 'Drama'), params);
   const filters = localDiscoverFilters(params, true);
   assert.equal(hasLocalFilters(filters), false);
-  assert.equal(await filterDiscoverItems(items, filters, assert.fail), items);
+  assert.equal(await filterDiscoverItems(items, filters, assert.fail, assert.fail), items);
 });
 
 test('missing genres are excluded before cached TV rating lookups, with identical preview and saved semantics', async () => {
@@ -27,11 +27,50 @@ test('missing genres are excluded before cached TV rating lookups, with identica
   const matches = await filterDiscoverItems(items, filters, async id => {
     read.push(id);
     return { results: [{ iso_3166_1: id === '5' ? 'CA' : 'US', rating: id === '4' ? 'TV-MA' : 'TV-14' }] };
-  });
+  }, async () => ({ genres: [] }));
   assert.deepEqual(read, ['4', '5', '6']);
   assert.deepEqual(matches.map(item => item.id), [4, 6]);
-  const movies = await filterDiscoverItems(items, localDiscoverFilters(params, false), assert.fail);
+  const movies = await filterDiscoverItems(items, localDiscoverFilters(params, false), assert.fail, async () => ({ genres: [] }));
   assert.deepEqual(movies.map(item => item.id), [4, 5, 6]);
+});
+
+test('usable genre IDs, objects and names do not require title lookups', async () => {
+  const items = [
+    { id: 1, genre_ids: ['18'] }, { id: 2, genreIds: [16] }, { id: 3, genres: ['Drama'] },
+    { id: 4, genre_ids: [], genres: [{ id: 35 }] }, { id: 5, genres: [{ name: 'Comedy' }] },
+  ];
+  const filters = localDiscoverFilters({ _hideUnknownGenres: 'true' }, true);
+  let lookups = 0;
+  const matches = await filterDiscoverItems(items, filters, assert.fail, async () => { lookups++; });
+  assert.equal(lookups, 0);
+  assert.deepEqual(matches, items);
+});
+
+test('missing Discover genres use details and only confirmed genreless titles are hidden', async () => {
+  const items = [{ id: 1 }, { id: 2, genre_ids: [] }, { id: 3, genre_ids: [null, 0] },
+    { id: 4, genre_ids: [18] }, { id: 5 }, { id: 6 }, { id: 7 }, { id: 8 }];
+  const filters = localDiscoverFilters({ _hideUnknownGenres: true }, true);
+  const calls = [];
+  const matches = await filterDiscoverItems(items, filters, assert.fail, async id => {
+    calls.push(id);
+    if (id === 1) return { genres: [{ id: 18, name: 'Drama' }] };
+    if (id === 2) return { genres: ['Comedy'] };
+    if (id === 3) return { genres: [] };
+    if (id === 5) throw new Error('Temporary error');
+    if (id === 6) return null;
+    if (id === 7) return { genres: ['  ', 'Unknown', { id: 0 }, null] };
+    return {};
+  });
+  assert.deepEqual(calls, [1, 2, 3, 5, 6, 7, 8]);
+  assert.deepEqual(matches.map(item => item.id), [1, 2, 4, 5, 6, 8]);
+});
+
+test('a genre lookup failure still enforces the selected TV ratings', async () => {
+  const filters = localDiscoverFilters({ _hideUnknownGenres: true, _tvCountry: 'US', _tvRatings: 'TV-G' }, true);
+  const matches = await filterDiscoverItems([{ id: 1 }], filters,
+    async () => ({ results: [{ iso_3166_1: 'US', rating: 'TV-MA' }] }),
+    async () => { throw new Error('Timeout'); });
+  assert.deepEqual(matches, []);
 });
 
 test('Stremio year, order and certification choices only override their own filter for this request', () => {

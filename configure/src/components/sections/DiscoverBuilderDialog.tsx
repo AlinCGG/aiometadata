@@ -3,7 +3,7 @@
 import { MOVIE_SORT_OPTIONS, TV_SORT_OPTIONS, TMDB_AVAILABILITY } from '@shared/tmdbDiscoverOptions';
 import { languageOptions } from '@/data/languages';
 import { timezoneOptionsWith } from '@/data/timezones';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useConfig, CatalogConfig } from '@/contexts/ConfigContext';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogFooter, AlertDialogTitle, AlertDialogDescription, AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog';
@@ -13,9 +13,9 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Badge } from '@/components/ui/badge';
+import { FilterMultiSelect, ItemFilter, ItemFilterPair } from './FilterMultiSelect';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { AlertCircle, AlertTriangle, CircleHelp, Loader2, Search, Trash2, Wand2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CircleHelp, Loader2, Wand2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiCache } from '@/utils/apiCache';
 import { CacheTTLField } from '@/components/CacheTTLField';
@@ -552,22 +552,44 @@ function joinSelectionValues(values: SelectionItem[], mode: JoinMode): string {
   return values.map(item => item.id).join(separator);
 }
 
-function addUniqueItem(current: SelectionItem[], item: SelectionItem): SelectionItem[] {
-  if (current.some(existing => existing.id === item.id)) return current;
-  return [...current, item];
-}
-
 function splitCodes(value: string): string[] {
   return value.split('|').map(code => code.trim()).filter(Boolean);
 }
 
-function toggleCode(value: string, code: string): string {
-  const codes = splitCodes(value);
-  return (codes.includes(code) ? codes.filter(item => item !== code) : [...codes, code]).join('|');
-}
+const toSelectionItem = (item: TmdbEntityResult): SelectionItem => ({
+  id: item.id,
+  label: item.name || item.title || `ID ${item.id}`
+});
 
-function removeItemById(current: SelectionItem[], id: number): SelectionItem[] {
-  return current.filter(item => item.id !== id);
+function TagFilters({ group, options, include, exclude, setInclude, setExclude }: {
+  group: 'Genres' | 'Tags';
+  options: readonly string[];
+  include: string[];
+  exclude: string[];
+  setInclude: (items: string[]) => void;
+  setExclude: (items: string[]) => void;
+}) {
+  const choices = options.map(value => ({ value, label: value }));
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="space-y-2">
+        <Label>Include {group}</Label>
+        <FilterMultiSelect label={`Include ${group}`} options={choices} value={include} allowCustom={group === 'Tags'}
+          onChange={next => {
+            setInclude(next);
+            setExclude(exclude.filter(item => !next.includes(item)));
+          }} />
+      </div>
+      <div className="space-y-2">
+        <Label>Exclude {group}</Label>
+        <FilterMultiSelect label={`Exclude ${group}`} options={choices} value={exclude} allowCustom={group === 'Tags'}
+          onChange={next => {
+            setExclude(next);
+            setInclude(include.filter(item => !next.includes(item)));
+          }} />
+      </div>
+    </div>
+  );
 }
 
 function getTodayLocalDateString(): string {
@@ -1091,8 +1113,6 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
   const [includeGenres, setIncludeGenres] = useState<SelectionItem[]>([]);
   const [excludeGenres, setExcludeGenres] = useState<SelectionItem[]>([]);
   const [genreJoinMode, setGenreJoinMode] = useState<JoinMode>('or');
-  const [pendingIncludeGenreId, setPendingIncludeGenreId] = useState<string>('');
-  const [pendingExcludeGenreId, setPendingExcludeGenreId] = useState<string>('');
 
   const [tmdbFilters, setTmdbFilters] = useState(TMDB_DEFAULTS);
   const changeTmdbFilters = (patch: Partial<typeof TMDB_DEFAULTS>) =>
@@ -1107,43 +1127,22 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
   const [watchRegion, setWatchRegion] = useState('');
   const [watchProviders, setWatchProviders] = useState<SelectionItem[]>([]);
   const [withoutWatchProviders, setWithoutWatchProviders] = useState<SelectionItem[]>([]);
-  const [providerPickMode, setProviderPickMode] = useState<'include' | 'exclude'>('include');
   const [providerJoinMode, setProviderJoinMode] = useState<JoinMode>('or');
-  const [providerFilter, setProviderFilter] = useState('');
   const [availableProviders, setAvailableProviders] = useState<TmdbProvider[]>([]);
   const [isLoadingProviders, setIsLoadingProviders] = useState(false);
 
-  const [peopleQuery, setPeopleQuery] = useState('');
-  const [peopleResults, setPeopleResults] = useState<TmdbEntityResult[]>([]);
   const [selectedPeople, setSelectedPeople] = useState<SelectionItem[]>([]);
   const [peopleJoinMode, setPeopleJoinMode] = useState<JoinMode>('or');
-  const [isSearchingPeople, setIsSearchingPeople] = useState(false);
 
-  const [companyQuery, setCompanyQuery] = useState('');
-  const [companyResults, setCompanyResults] = useState<TmdbEntityResult[]>([]);
   const [withCompanies, setWithCompanies] = useState<SelectionItem[]>([]);
   const [withoutCompanies, setWithoutCompanies] = useState<SelectionItem[]>([]);
   const [companyJoinMode, setCompanyJoinMode] = useState<JoinMode>('or');
-  const [isSearchingCompanies, setIsSearchingCompanies] = useState(false);
 
-  const [networkQuery, setNetworkQuery] = useState('');
-  const [networkResults, setNetworkResults] = useState<TmdbEntityResult[]>([]);
   const [withNetworks, setWithNetworks] = useState<SelectionItem[]>([]);
-  const [isSearchingNetworks, setIsSearchingNetworks] = useState(false);
 
-  const [keywordQuery, setKeywordQuery] = useState('');
-  const [keywordResults, setKeywordResults] = useState<TmdbEntityResult[]>([]);
   const [withKeywords, setWithKeywords] = useState<SelectionItem[]>([]);
   const [withoutKeywords, setWithoutKeywords] = useState<SelectionItem[]>([]);
   const [keywordJoinMode, setKeywordJoinMode] = useState<JoinMode>('or');
-  const [isSearchingKeywords, setIsSearchingKeywords] = useState(false);
-  const [selectedKeywordIds, setSelectedKeywordIds] = useState<Set<number>>(new Set());
-  const [activeSearchDropdown, setActiveSearchDropdown] = useState<SearchEntity | null>(null);
-
-  const peopleSearchRef = useRef<HTMLDivElement | null>(null);
-  const companySearchRef = useRef<HTMLDivElement | null>(null);
-  const networkSearchRef = useRef<HTMLDivElement | null>(null);
-  const keywordSearchRef = useRef<HTMLDivElement | null>(null);
 
   const [voteAverageRange, setVoteAverageRange] = useState<[number, number]>([0, 10]);
   const [voteCountMin, setVoteCountMin] = useState<number>(0);
@@ -1172,7 +1171,6 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
   const [anilistExcludeGenres, setAnilistExcludeGenres] = useState<string[]>([]);
   const [anilistIncludeTags, setAnilistIncludeTags] = useState<string[]>([]);
   const [anilistExcludeTags, setAnilistExcludeTags] = useState<string[]>([]);
-  const [anilistTagSearch, setAnilistTagSearch] = useState('');
   const [anilistAvailableTags, setAnilistAvailableTags] = useState<string[]>([]);
   const [anilistAvailableGenres, setAnilistAvailableGenres] = useState<string[]>([]);
   const [anilistScoreRange, setAnilistScoreRange] = useState<[number, number]>([0, 100]);
@@ -1182,11 +1180,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
   const [anilistIsAdult, setAnilistIsAdult] = useState(false);
   const [anilistStartDateFrom, setAnilistStartDateFrom] = useState('');
   const [anilistStartDateTo, setAnilistStartDateTo] = useState('');
-  // Studio search state
-  const [anilistStudioQuery, setAnilistStudioQuery] = useState('');
-  const [anilistStudioResults, setAnilistStudioResults] = useState<Array<{ id: number; name: string }>>([]);
   const [anilistSelectedStudios, setAnilistSelectedStudios] = useState<SelectionItem[]>([]);
-  const [isSearchingStudios, setIsSearchingStudios] = useState(false);
 
   // MAL-specific state
   const [malType, setMalType] = useState(''); 
@@ -1198,9 +1192,6 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
   const [malAvailableGenres, setMalAvailableGenres] = useState<Array<{ id: number; name: string }>>([]);
   const [malProducers, setMalProducers] = useState<SelectionItem[]>([]);
   const [malAvailableStudios, setMalAvailableStudios] = useState<Array<{ id: number; name: string }>>([]);
-  const [malStudioQuery, setMalStudioQuery] = useState('');
-  const [malStudioResults, setMalStudioResults] = useState<Array<{ id: number; name: string }>>([]);
-  const [isSearchingMalStudios, setIsSearchingMalStudios] = useState(false);
   const [malMinScore, setMalMinScore] = useState<number>(0);
   const [malMaxScore, setMalMaxScore] = useState<number>(10);
   const [malStartDate, setMalStartDate] = useState('');
@@ -1353,8 +1344,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
       .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   }, [references]);
 
-  const filteredProviders = useMemo(() => {
-    const normalizedFilter = providerFilter.trim().toLowerCase();
+  const providerOptions = useMemo(() => {
     const ordered = availableProviders
       .slice()
       .sort((a, b) => {
@@ -1363,12 +1353,8 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
         if (priorityA !== priorityB) return priorityA - priorityB;
         return a.provider_name.localeCompare(b.provider_name);
       });
-
-    if (!normalizedFilter) return ordered;
-    return ordered.filter(provider =>
-      provider.provider_name.toLowerCase().includes(normalizedFilter)
-    );
-  }, [availableProviders, providerFilter]);
+    return ordered.map(provider => ({ id: provider.provider_id, label: provider.provider_name }));
+  }, [availableProviders]);
 
   const discoverParamsPreview = useMemo(() => {
     const params = buildDiscoverParams();
@@ -1518,8 +1504,6 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     setIncludeGenres([]);
     setExcludeGenres([]);
     setGenreJoinMode('or');
-    setPendingIncludeGenreId('');
-    setPendingExcludeGenreId('');
 
     setOriginalLanguage('');
     setOriginCountry('');
@@ -1531,33 +1515,21 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     setWatchRegion('');
     setWatchProviders([]);
     setWithoutWatchProviders([]);
-    setProviderPickMode('include');
     setProviderJoinMode('or');
-    setProviderFilter('');
     setAvailableProviders([]);
 
-    setPeopleQuery('');
-    setPeopleResults([]);
     setSelectedPeople([]);
     setPeopleJoinMode('or');
 
-    setCompanyQuery('');
-    setCompanyResults([]);
     setWithCompanies([]);
     setWithoutCompanies([]);
     setCompanyJoinMode('or');
 
-    setNetworkQuery('');
-    setNetworkResults([]);
     setWithNetworks([]);
 
-    setKeywordQuery('');
-    setKeywordResults([]);
-    setSelectedKeywordIds(new Set());
     setWithKeywords([]);
     setWithoutKeywords([]);
     setKeywordJoinMode('or');
-    setActiveSearchDropdown(null);
 
     setVoteAverageRange([0, 10]);
     setVoteCountMin(0);
@@ -1584,7 +1556,6 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     setAnilistExcludeGenres([]);
     setAnilistIncludeTags([]);
     setAnilistExcludeTags([]);
-    setAnilistTagSearch('');
     setAnilistAvailableTags([]);
     setAnilistAvailableGenres([]);
     setAnilistScoreRange([0, 100]);
@@ -1594,8 +1565,6 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     setAnilistIsAdult(false);
     setAnilistStartDateFrom('');
     setAnilistStartDateTo('');
-    setAnilistStudioQuery('');
-    setAnilistStudioResults([]);
     setAnilistSelectedStudios([]);
 
     setMalType('');
@@ -1607,8 +1576,6 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     setMalAvailableGenres([]);
     setMalProducers([]);
     setMalAvailableStudios([]);
-    setMalStudioQuery('');
-    setMalStudioResults([]);
     setMalMinScore(0);
     setMalMaxScore(10);
     setMalStartDate('');
@@ -1943,18 +1910,13 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     if (editingCatalog) return;
     setIncludeGenres([]);
     setExcludeGenres([]);
-    setPendingIncludeGenreId('');
-    setPendingExcludeGenreId('');
     setCertificationCountry('');
     setCertificationValue('');
     setCertificationMode('exact');
-    setPeopleQuery('');
-    setPeopleResults([]);
     setSelectedPeople([]);
     setPeopleJoinMode('or');
     setCompanyJoinMode('or');
     setKeywordJoinMode('or');
-    setActiveSearchDropdown(null);
     setWatchProviders([]);
     setWithoutWatchProviders([]);
     setAvailableProviders([]);
@@ -1971,28 +1933,6 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     setShowPreview(false);
     setPreviewResults([]);
   }, [discoverParamsPreview]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleDocumentMouseDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      const clickedInsideSearch =
-        peopleSearchRef.current?.contains(target) ||
-        companySearchRef.current?.contains(target) ||
-        networkSearchRef.current?.contains(target) ||
-        keywordSearchRef.current?.contains(target);
-
-      if (!clickedInsideSearch) {
-        setActiveSearchDropdown(null);
-      }
-    };
-
-    document.addEventListener('mousedown', handleDocumentMouseDown);
-    return () => {
-      document.removeEventListener('mousedown', handleDocumentMouseDown);
-    };
-  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -2250,114 +2190,34 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, discoverSource, watchRegion, tmdbMediaType, tmdbApiKey, auth.userUUID]);
 
-  const searchEntity = async (
-    entity: SearchEntity,
-    query: string,
-    setLoading: React.Dispatch<React.SetStateAction<boolean>>,
-    setResults: React.Dispatch<React.SetStateAction<TmdbEntityResult[]>>
-  ) => {
-    if (!query.trim()) {
-      setResults([]);
-      setActiveSearchDropdown(prev => (prev === entity ? null : prev));
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const normalizedQuery = query.trim();
-      if (discoverSource === 'simkl' || discoverSource === 'anilist') {
-        setResults([]);
-        setActiveSearchDropdown(null);
-        return;
-      }
-      if (discoverSource === 'tvdb' && entity !== 'company') {
-        setResults([]);
-        setActiveSearchDropdown(null);
-        setLoading(false);
-        return;
-      }
-
-      const endpointBase = discoverSource === 'tmdb' ? '/api/tmdb/discover/search' : '/api/tvdb/discover/search';
-      const cacheKey = `${discoverSource}_discover_search_${entity}_${normalizedQuery.toLowerCase()}`;
-      const data = await apiCache.cachedFetch<TmdbEntitySearchResponse>(
-        cacheKey,
-        async () => {
-          const response = await fetch(
-            `${endpointBase}/${entity}?${buildDiscoverRequestQuery(discoverSource, { query: normalizedQuery })}`
-          );
-          if (!response.ok) {
-            const errorData = await response.json().catch(() => ({}));
-            throw new Error(errorData.error || `Failed to search ${entity} (${response.status})`);
-          }
-          return await response.json();
-        },
-        10 * 60 * 1000
-      );
-      const normalizedResults = Array.isArray(data.results) ? data.results : [];
-      setResults(normalizedResults);
-      setActiveSearchDropdown(normalizedResults.length > 0 ? entity : null);
-    } catch (error) {
-      const sourceLabel = discoverSource === 'tmdb' ? 'TMDB' : discoverSource === 'tvdb' ? 'TVDB' : 'Simkl';
-      console.error(`[${sourceLabel} Discover] Failed to search ${entity}:`, error);
-      toast.error(`Failed to search ${entity}`, {
-        description: error instanceof Error ? error.message : 'Unknown error'
-      });
-    } finally {
-      setLoading(false);
-    }
+  // Keep the existing explicit searches and cache keys. Selecting a result needs no request.
+  const searchEntity = async (entity: SearchEntity, query: string): Promise<SelectionItem[]> => {
+    const cacheKey = `${discoverSource}_discover_search_${entity}_${query.toLowerCase()}`;
+    const data = await apiCache.cachedFetch<TmdbEntitySearchResponse>(cacheKey, async () => {
+      const params = buildDiscoverRequestQuery(discoverSource, { query });
+      const response = await fetch(`/api/${discoverSource}/discover/search/${entity}?${params}`);
+      if (!response.ok) throw new Error(`Failed to search ${entity}`);
+      return await response.json();
+    }, 10 * 60 * 1000);
+    return Array.isArray(data.results) ? data.results.map(toSelectionItem) : [];
   };
 
-  const searchAnilistStudios = async (query: string) => {
-    if (!query.trim()) {
-      setAnilistStudioResults([]);
-      return;
-    }
-    setIsSearchingStudios(true);
-    try {
-      const cacheKey = `anilist_studio_search_${config.apiKeys?.anilistTokenId || 'anon'}_${query.toLowerCase().trim()}`;
-      const data = await apiCache.cachedFetch<any>(cacheKey, async () => {
-        const studioParams = new URLSearchParams({ query: query.trim() });
-        if (config.apiKeys?.anilistTokenId) studioParams.set('tokenId', config.apiKeys.anilistTokenId);
-        if (auth.userUUID) studioParams.set('userUUID', auth.userUUID);
-        const response = await fetch(`/api/anilist/discover/search/studio?${studioParams.toString()}`);
-        if (!response.ok) throw new Error('Failed to search studios');
-        return await response.json();
-      }, 10 * 60 * 1000);
-      setAnilistStudioResults(Array.isArray(data.results) ? data.results : []);
-    } catch (error) {
-      console.error('[AniList Discover] Studio search failed:', error);
-      toast.error('Failed to search studios');
-    } finally {
-      setIsSearchingStudios(false);
-    }
+  const searchStudios = async (query: string): Promise<SelectionItem[]> => {
+    const aniList = discoverSource === 'anilist';
+    const cacheKey = aniList
+      ? `anilist_studio_search_${config.apiKeys?.anilistTokenId || 'anon'}_${query.toLowerCase()}`
+      : `mal_studio_search_${query.toLowerCase()}`;
+    const data = await apiCache.cachedFetch<{ results: TmdbEntityResult[] }>(cacheKey, async () => {
+      const params = new URLSearchParams({ query });
+      if (aniList && config.apiKeys?.anilistTokenId) params.set('tokenId', config.apiKeys.anilistTokenId);
+      if (aniList && auth.userUUID) params.set('userUUID', auth.userUUID);
+      const endpoint = aniList ? '/api/anilist/discover/search/studio' : '/api/mal/discover/search/producer';
+      const response = await fetch(`${endpoint}?${params}`);
+      if (!response.ok) throw new Error('Failed to search studios');
+      return await response.json();
+    }, 10 * 60 * 1000);
+    return Array.isArray(data.results) ? data.results.map(toSelectionItem) : [];
   };
-
-  const searchMalStudios = async (query: string) => {
-    if (!query.trim()) {
-      setMalStudioResults([]);
-      return;
-    }
-    setIsSearchingMalStudios(true);
-    try {
-      const cacheKey = `mal_studio_search_${query.toLowerCase().trim()}`;
-      const data = await apiCache.cachedFetch<any>(cacheKey, async () => {
-        const response = await fetch(`/api/mal/discover/search/producer?query=${encodeURIComponent(query.trim())}`);
-        if (!response.ok) throw new Error('Failed to search MAL producers');
-        return await response.json();
-      }, 10 * 60 * 1000);
-      setMalStudioResults(Array.isArray(data.results) ? data.results : []);
-    } catch (error) {
-      console.error('[MAL Discover] Studio search failed:', error);
-      toast.error('Failed to search studios');
-    } finally {
-      setIsSearchingMalStudios(false);
-    }
-  };
-
-  const toSelectionItem = (item: TmdbEntityResult): SelectionItem => ({
-    id: item.id,
-    label: item.name || item.title || `ID ${item.id}`
-  });
 
   function serializeTmdbParams(params: Record<string, string | number | boolean>) {
     return applyDynamicTmdbDateTokens(
@@ -3046,39 +2906,6 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     );
   };
 
-  const handleAddGenre = (mode: 'include' | 'exclude', selectedGenreId?: string) => {
-    const genreId = selectedGenreId ?? (mode === 'include' ? pendingIncludeGenreId : pendingExcludeGenreId);
-    if (!genreId) return;
-
-    const genre = sortedGenres.find(item => String(item.id) === genreId);
-    if (!genre) return;
-
-    const selection: SelectionItem = { id: genre.id, label: genre.name };
-    if (mode === 'include') {
-      setIncludeGenres(prev => addUniqueItem(prev, selection));
-      setExcludeGenres(prev => removeItemById(prev, selection.id));
-      setPendingIncludeGenreId('');
-    } else {
-      setExcludeGenres(prev => addUniqueItem(prev, selection));
-      setIncludeGenres(prev => removeItemById(prev, selection.id));
-      setPendingExcludeGenreId('');
-    }
-  };
-
-  const handleToggleProvider = (provider: TmdbProvider) => {
-    const selection: SelectionItem = { id: provider.provider_id, label: provider.provider_name };
-    const [setTarget, setOther] = providerPickMode === 'include'
-      ? [setWatchProviders, setWithoutWatchProviders]
-      : [setWithoutWatchProviders, setWatchProviders];
-    setTarget(prev => {
-      if (prev.some(item => item.id === provider.provider_id)) {
-        return prev.filter(item => item.id !== provider.provider_id);
-      }
-      return [...prev, selection];
-    });
-    setOther(prev => removeItemById(prev, provider.provider_id));
-  };
-
   const handleCreateCatalog = () => {
     if (!validTmdbSelections()) return;
     if (!catalogName.trim()) {
@@ -3232,61 +3059,6 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     onClose();
   };
 
-  const renderCodeBadges = (value: string, labelFor: (code: string) => string, onChange: (next: string) => void) => {
-    const codes = splitCodes(value);
-    if (codes.length === 0) return null;
-    return (
-      <div className="flex flex-wrap gap-2">
-        {codes.map(code => (
-          <Badge key={code} variant="secondary" className="gap-1 pl-2 pr-1 py-1">
-            <span className="max-w-[180px] truncate">{labelFor(code)}</span>
-            <button
-              type="button"
-              onClick={() => onChange(toggleCode(value, code))}
-              className="rounded-sm p-0.5 hover:bg-background/50"
-              aria-label={`Remove ${labelFor(code)}`}
-            >
-              <Trash2 className="h-3 w-3" />
-            </button>
-          </Badge>
-        ))}
-        {codes.length > 1 && (
-          <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={() => onChange('')}>
-            Clear all
-          </button>
-        )}
-      </div>
-    );
-  };
-
-  const renderSelectedItems = (
-    items: SelectionItem[],
-    onRemove: (id: number) => void,
-    emptyLabel: string
-  ) => {
-    if (items.length === 0) {
-      return <p className="text-xs text-muted-foreground">{emptyLabel}</p>;
-    }
-
-    return (
-      <div className="flex flex-wrap gap-2">
-        {items.map(item => (
-          <Badge key={item.id} variant="secondary" className="gap-1 pl-2 pr-1 py-1">
-            <span className="max-w-[180px] truncate">{item.label}</span>
-            <button
-              type="button"
-              onClick={() => onRemove(item.id)}
-              className="rounded-sm p-0.5 hover:bg-background/50"
-              aria-label={`Remove ${item.label}`}
-            >
-              <Trash2 className="h-3 w-3" />
-            </button>
-          </Badge>
-        ))}
-      </div>
-    );
-  };
-
   return (
     <TooltipProvider delayDuration={200}>
       <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
@@ -3367,7 +3139,17 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                   </div>
                   <div className="space-y-2">
                     <Label>Source</Label>
-                    <Select value={discoverSource} onValueChange={(value: DiscoverSource) => setDiscoverSource(value)} disabled={!!editingCatalog || !!customizeTemplate}>
+                    <Select value={discoverSource} disabled={!!editingCatalog || !!customizeTemplate}
+                      onValueChange={(value: DiscoverSource) => {
+                        // TMDB and TVDB use different country codes, language codes and company IDs.
+                        if (discoverSource === 'tvdb' || value === 'tvdb') {
+                          setOriginalLanguage('');
+                          setOriginCountry('');
+                          setWithCompanies([]);
+                          setWithoutCompanies([]);
+                        }
+                        setDiscoverSource(value);
+                      }}>
                       <SelectTrigger>
                         <SelectValue />
                       </SelectTrigger>
@@ -3464,28 +3246,9 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                   {discoverSource === 'anilist' && (
                     <>
                     <div className="space-y-2">
-                      <Label>Format (select multiple)</Label>
-                      <div className="flex flex-wrap gap-2">
-                        {ANILIST_FORMAT_OPTIONS.map(option => {
-                          const selected = anilistFormats.includes(option.value);
-                          return (
-                            <Button
-                              key={option.value} type="button" size="sm"
-                              variant={selected ? 'default' : 'outline'}
-                              onClick={() => setAnilistFormats(prev =>
-                                selected ? prev.filter(f => f !== option.value) : [...prev, option.value]
-                              )}
-                            >
-                              {option.label}
-                            </Button>
-                          );
-                        })}
-                      </div>
-                      {anilistFormats.length > 0 && (
-                        <p className="text-xs text-muted-foreground">
-                          Selected: {anilistFormats.map(f => ANILIST_FORMAT_OPTIONS.find(o => o.value === f)?.label || f).join(', ')}
-                        </p>
-                      )}
+                      <Label>Format</Label>
+                      <FilterMultiSelect label="Format" options={ANILIST_FORMAT_OPTIONS} value={anilistFormats}
+                        onChange={next => setAnilistFormats(next)} />
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="space-y-2">
@@ -3625,91 +3388,9 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                           Loading MAL genres...
                         </div>
                       ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          {/* Include Genres */}
-                          <div className="space-y-2">
-                            <Label>Include Genres</Label>
-                            <Select
-                              value=""
-                              onValueChange={(value) => {
-                                const genre = malAvailableGenres.find(g => String(g.id) === value);
-                                if (genre && !malIncludeGenreIds.find(g => g.id === genre.id)) {
-                                  setMalIncludeGenreIds(prev => [...prev, { id: genre.id, label: genre.name }]);
-                                  setMalExcludeGenreIds(prev => prev.filter(g => g.id !== genre.id));
-                                }
-                              }}
-                            >
-                              <SelectTrigger><SelectValue placeholder="Select genre to include" /></SelectTrigger>
-                              <SelectContent>
-                                {malAvailableGenres
-                                  .filter(g => !malIncludeGenreIds.find(ig => ig.id === g.id))
-                                  .map(genre => (
-                                    <SelectItem key={genre.id} value={String(genre.id)}>{genre.name}</SelectItem>
-                                  ))}
-                              </SelectContent>
-                            </Select>
-                            {malIncludeGenreIds.length > 0 ? (
-                              <div className="flex flex-wrap gap-2">
-                                {malIncludeGenreIds.map(genre => (
-                                  <Badge key={genre.id} variant="secondary" className="gap-1 pl-2 pr-1 py-1">
-                                    <span className="max-w-[180px] truncate">{genre.label}</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => setMalIncludeGenreIds(prev => prev.filter(g => g.id !== genre.id))}
-                                      className="rounded-sm p-0.5 hover:bg-background/50"
-                                    >
-                                      <Trash2 className="h-3 w-3" />
-                                    </button>
-                                  </Badge>
-                                ))}
-                              </div>
-                            ) : (
-                              <p className="text-xs text-muted-foreground">No included genres</p>
-                            )}
-                          </div>
-
-                          {/* Exclude Genres */}
-                          <div className="space-y-2">
-                            <Label>Exclude Genres</Label>
-                            <Select
-                              value=""
-                              onValueChange={(value) => {
-                                const genre = malAvailableGenres.find(g => String(g.id) === value);
-                                if (genre && !malExcludeGenreIds.find(g => g.id === genre.id)) {
-                                  setMalExcludeGenreIds(prev => [...prev, { id: genre.id, label: genre.name }]);
-                                  setMalIncludeGenreIds(prev => prev.filter(g => g.id !== genre.id));
-                                }
-                              }}
-                            >
-                              <SelectTrigger><SelectValue placeholder="Select genre to exclude" /></SelectTrigger>
-                              <SelectContent>
-                                {malAvailableGenres
-                                  .filter(g => !malExcludeGenreIds.find(eg => eg.id === g.id))
-                                  .map(genre => (
-                                    <SelectItem key={genre.id} value={String(genre.id)}>{genre.name}</SelectItem>
-                                  ))}
-                              </SelectContent>
-                            </Select>
-                            {malExcludeGenreIds.length > 0 ? (
-                              <div className="flex flex-wrap gap-2">
-                                {malExcludeGenreIds.map(genre => (
-                                  <Badge key={genre.id} variant="secondary" className="gap-1 pl-2 pr-1 py-1">
-                                    <span className="max-w-[180px] truncate">{genre.label}</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => setMalExcludeGenreIds(prev => prev.filter(g => g.id !== genre.id))}
-                                      className="rounded-sm p-0.5 hover:bg-background/50"
-                                    >
-                                      <Trash2 className="h-3 w-3" />
-                                    </button>
-                                  </Badge>
-                                ))}
-                              </div>
-                            ) : (
-                              <p className="text-xs text-muted-foreground">No excluded genres</p>
-                            )}
-                          </div>
-                        </div>
+                        <ItemFilterPair group="Genres" options={malAvailableGenres.map(toSelectionItem)}
+                          include={malIncludeGenreIds} exclude={malExcludeGenreIds}
+                          setInclude={setMalIncludeGenreIds} setExclude={setMalExcludeGenreIds} />
                       )}
                     </CardContent>
                   </Card>
@@ -3721,64 +3402,8 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                       <CardDescription>Filter by anime studio or production company.</CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-3">
-                      <div className="flex gap-2">
-                        <Input
-                          placeholder="Search studio (e.g. MAPPA, Bones, ufotable)"
-                          value={malStudioQuery}
-                          onChange={(e) => setMalStudioQuery(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') { e.preventDefault(); searchMalStudios(malStudioQuery); }
-                          }}
-                        />
-                        <Button type="button" variant="outline"
-                          onClick={() => searchMalStudios(malStudioQuery)}
-                          disabled={isSearchingMalStudios || !malStudioQuery.trim()}>
-                          {isSearchingMalStudios ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                        </Button>
-                      </div>
-
-                      {/* Search results */}
-                      {malStudioResults.length > 0 && (
-                        <div className="max-h-32 overflow-y-auto border rounded-md p-2 space-y-1">
-                          {malStudioResults.map(studio => (
-                            <div key={studio.id} className="flex items-center justify-between gap-2 text-sm">
-                              <span className="truncate">{studio.name}</span>
-                              <Button type="button" variant="ghost" size="sm"
-                                disabled={malProducers.some(p => p.id === studio.id)}
-                                onClick={() => {
-                                  if (!malProducers.find(p => p.id === studio.id)) {
-                                    setMalProducers(prev => [...prev, { id: studio.id, label: studio.name }]);
-                                  }
-                                  setMalStudioResults([]);
-                                  setMalStudioQuery('');
-                                }}
-                              >
-                                {malProducers.some(p => p.id === studio.id) ? 'Added' : 'Add'}
-                              </Button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* Selected studios */}
-                      {malProducers.length > 0 ? (
-                        <div className="flex flex-wrap gap-2">
-                          {malProducers.map(producer => (
-                            <Badge key={producer.id} variant="secondary" className="gap-1 pl-2 pr-1 py-1">
-                              <span className="max-w-[180px] truncate">{producer.label}</span>
-                              <button
-                                type="button"
-                                onClick={() => setMalProducers(prev => prev.filter(p => p.id !== producer.id))}
-                                className="rounded-sm p-0.5 hover:bg-background/50"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
-                            </Badge>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="text-xs text-muted-foreground">No studios selected</p>
-                      )}
+                      <ItemFilter label="Studios and producers" options={malAvailableStudios.map(toSelectionItem)}
+                        value={malProducers} onChange={setMalProducers} search={searchStudios} />
                     </CardContent>
                   </Card>
                   )}
@@ -4064,47 +3689,9 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                             </SelectContent>
                           </Select>
                         </div>
-                        <Select
-                          value=""
-                          onValueChange={(value) => {
-                            if (value && !mdblistGenres.includes(value)) {
-                              setMdblistGenres(prev => [...prev, value]);
-                            }
-                          }}
-                        >
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select genre to add" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {(mdblistGenreSelection === 'standard' ? MDBLIST_STANDARD_GENRES
-                              : mdblistGenreSelection === 'anime' ? MDBLIST_ANIME_GENRES
-                              : MDBLIST_ALL_GENRES
-                            ).filter(g => !mdblistGenres.includes(g.value)).map(genre => (
-                              <SelectItem key={genre.value} value={genre.value}>
-                                {genre.label}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        {mdblistGenres.length > 0 ? (
-                          <div className="flex flex-wrap gap-2">
-                            {mdblistGenres.map(genre => (
-                              <Badge key={genre} variant="secondary" className="gap-1 pl-2 pr-1 py-1">
-                                <span className="max-w-[180px] truncate">{MDBLIST_ALL_GENRES.find(g => g.value === genre)?.label || genre}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => setMdblistGenres(prev => prev.filter(g => g !== genre))}
-                                  className="rounded-sm p-0.5 hover:bg-background/50"
-                                  aria-label={`Remove ${genre}`}
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </Badge>
-                            ))}
-                          </div>
-                        ) : (
-                          <p className="text-xs text-muted-foreground">No genres selected</p>
-                        )}
+                        <FilterMultiSelect label="Genres" value={mdblistGenres} onChange={next => setMdblistGenres(next)}
+                          options={mdblistGenreSelection === 'standard' ? MDBLIST_STANDARD_GENRES
+                            : mdblistGenreSelection === 'anime' ? MDBLIST_ANIME_GENRES : MDBLIST_ALL_GENRES} />
                       </div>
                       {mdblistGenres.length > 1 && (
                       <div className="space-y-2">
@@ -4198,36 +3785,8 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                       <LabelWithTooltip tooltip="Filter TV shows by what kind of show they are. Select multiple to include shows matching any of the chosen types.">
                         Show Type
                       </LabelWithTooltip>
-                      <div className="flex flex-wrap gap-2">
-                        {TMDB_TV_TYPE_OPTIONS.map(option => {
-                          const isSelected = tmdbTvTypes.includes(option.value);
-                          return (
-                            <Badge
-                              key={option.value}
-                              variant={isSelected ? 'default' : 'outline'}
-                              className="cursor-pointer select-none"
-                              onClick={() => {
-                                if (isSelected) {
-                                  setTmdbTvTypes(prev => prev.filter(v => v !== option.value));
-                                } else {
-                                  setTmdbTvTypes(prev => [...prev, option.value]);
-                                }
-                              }}
-                            >
-                              {option.label}
-                            </Badge>
-                          );
-                        })}
-                      </div>
-                      {tmdbTvTypes.length > 0 && (
-                        <button
-                          type="button"
-                          className="text-xs text-muted-foreground hover:text-foreground"
-                          onClick={() => setTmdbTvTypes([])}
-                        >
-                          Clear selection
-                        </button>
-                      )}
+                      <FilterMultiSelect label="Show Type" options={TMDB_TV_TYPE_OPTIONS}
+                        value={tmdbTvTypes} onChange={next => setTmdbTvTypes(next)} />
                     </div>
                   )}
                   {catalogType === 'series' && (
@@ -4235,37 +3794,8 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                       <LabelWithTooltip tooltip="Filter TV shows by their current airing status. Select multiple to include shows matching any of the chosen statuses.">
                         Status
                       </LabelWithTooltip>
-                      <div className="flex flex-wrap gap-2">
-                        {TMDB_TV_STATUS_OPTIONS.map(option => {
-                          const isSelected = tmdbTvStatuses.includes(option.value);
-                          return (
-                            <Badge
-                              key={option.value}
-                              variant={isSelected ? 'default' : 'outline'}
-                              className="cursor-pointer select-none"
-                              onClick={() => {
-                                setReleasedOnly(false);
-                                if (isSelected) {
-                                  setTmdbTvStatuses(prev => prev.filter(v => v !== option.value));
-                                } else {
-                                  setTmdbTvStatuses(prev => [...prev, option.value]);
-                                }
-                              }}
-                            >
-                              {option.label}
-                            </Badge>
-                          );
-                        })}
-                      </div>
-                      {tmdbTvStatuses.length > 0 && (
-                        <button
-                          type="button"
-                          className="text-xs text-muted-foreground hover:text-foreground"
-                          onClick={() => { setTmdbTvStatuses([]); setReleasedOnly(false); }}
-                        >
-                          Clear selection
-                        </button>
-                      )}
+                      <FilterMultiSelect label="Status" options={TMDB_TV_STATUS_OPTIONS} value={tmdbTvStatuses}
+                        onChange={next => { setReleasedOnly(false); setTmdbTvStatuses(next); }} />
                     </div>
                   )}
                   {catalogType === 'movie' && (
@@ -4273,37 +3803,8 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                       <LabelWithTooltip tooltip="Filter movies by how they were released. Select multiple to include movies matching any of the chosen types. Pair this with a release region to ask about that country's releases. The release dates then match these releases.">
                         Release Type
                       </LabelWithTooltip>
-                      <div className="flex flex-wrap gap-2">
-                        {TMDB_MOVIE_RELEASE_TYPE_OPTIONS.map(option => {
-                          const isSelected = tmdbMovieReleaseTypes.includes(option.value);
-                          return (
-                            <Badge
-                              key={option.value}
-                              variant={isSelected ? 'default' : 'outline'}
-                              className="cursor-pointer select-none"
-                              onClick={() => {
-                                setReleasedOnly(false);
-                                if (isSelected) {
-                                  setTmdbMovieReleaseTypes(prev => prev.filter(v => v !== option.value));
-                                } else {
-                                  setTmdbMovieReleaseTypes(prev => [...prev, option.value]);
-                                }
-                              }}
-                            >
-                              {option.label}
-                            </Badge>
-                          );
-                        })}
-                      </div>
-                      {tmdbMovieReleaseTypes.length > 0 && (
-                        <button
-                          type="button"
-                          className="text-xs text-muted-foreground hover:text-foreground"
-                          onClick={() => { setTmdbMovieReleaseTypes([]); setReleasedOnly(false); }}
-                        >
-                          Clear selection
-                        </button>
-                      )}
+                      <FilterMultiSelect label="Release Type" options={TMDB_MOVIE_RELEASE_TYPE_OPTIONS} value={tmdbMovieReleaseTypes}
+                        onChange={next => { setReleasedOnly(false); setTmdbMovieReleaseTypes(next); }} />
                     </div>
                   )}
                   </>
@@ -4463,47 +3964,17 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
 
                 {!isLoadingReferences && (
                   <>
-                    <div className={discoverSource === 'tmdb' ? 'grid grid-cols-1 md:grid-cols-2 gap-4' : 'grid grid-cols-1 gap-4'}>
+                    {discoverSource === 'tmdb' ? (
+                      <ItemFilterPair group="Genres" options={sortedGenres.map(toSelectionItem)}
+                        include={includeGenres} exclude={excludeGenres}
+                        setInclude={setIncludeGenres} setExclude={setExcludeGenres} />
+                    ) : (
                       <div className="space-y-2">
-                        <Label>Include Genres</Label>
-                        <Select value={undefined} onValueChange={(value) => handleAddGenre('include', value)}>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select genre" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {sortedGenres
-                              .filter(genre => !includeGenres.some(item => item.id === genre.id))
-                              .map(genre => (
-                                <SelectItem key={genre.id} value={String(genre.id)}>
-                                  {genre.name}
-                                </SelectItem>
-                              ))}
-                          </SelectContent>
-                        </Select>
-                        {renderSelectedItems(includeGenres, (id) => setIncludeGenres(prev => removeItemById(prev, id)), 'No included genres')}
+                        <Label>Genre</Label>
+                        <ItemFilter label="Genre" single options={sortedGenres.map(toSelectionItem)}
+                          value={includeGenres.slice(0, 1)} onChange={setIncludeGenres} />
                       </div>
-
-                      {discoverSource === 'tmdb' && (
-                        <div className="space-y-2">
-                          <Label>Exclude Genres</Label>
-                          <Select value={undefined} onValueChange={(value) => handleAddGenre('exclude', value)}>
-                            <SelectTrigger>
-                              <SelectValue placeholder="Select genre" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {sortedGenres
-                                .filter(genre => !excludeGenres.some(item => item.id === genre.id))
-                                .map(genre => (
-                                  <SelectItem key={genre.id} value={String(genre.id)}>
-                                    {genre.name}
-                                  </SelectItem>
-                                ))}
-                            </SelectContent>
-                          </Select>
-                          {renderSelectedItems(excludeGenres, (id) => setExcludeGenres(prev => removeItemById(prev, id)), 'No excluded genres')}
-                        </div>
-                      )}
-                    </div>
+                    )}
 
                     <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                       {discoverSource === 'tmdb' && (
@@ -4529,47 +4000,25 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                         <>
                           <div className="space-y-2">
                             <LabelWithTooltip tooltip="Titles originally in any of the selected languages.">
-                              Original Languages {originalLanguage && `(${splitCodes(originalLanguage).length})`}
+                              Original Languages
                             </LabelWithTooltip>
-                            <Select value={NONE_VALUE} onValueChange={(value) => { if (value !== NONE_VALUE) setOriginalLanguage(prev => toggleCode(prev, value)); }}>
-                              <SelectTrigger>
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value={NONE_VALUE}>{originalLanguage ? 'Add a language' : 'Any'}</SelectItem>
-                                {sortedLanguages.filter(languageItem => !splitCodes(originalLanguage).includes(languageItem.iso_639_1)).map(languageItem => (
-                                  <SelectItem key={languageItem.iso_639_1} value={languageItem.iso_639_1}>
-                                    {(languageItem.english_name || languageItem.name || languageItem.iso_639_1)} ({languageItem.iso_639_1})
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                            {renderCodeBadges(originalLanguage, (code) => {
-                              const match = sortedLanguages.find(languageItem => languageItem.iso_639_1 === code);
-                              return match ? (match.english_name || match.name || code) : code;
-                            }, setOriginalLanguage)}
+                            <FilterMultiSelect label="Original Languages" placeholder="Search languages…"
+                              options={sortedLanguages.map(item => ({
+                                value: item.iso_639_1,
+                                label: `${item.english_name || item.name || item.iso_639_1} (${item.iso_639_1})`,
+                              }))}
+                              value={splitCodes(originalLanguage)} onChange={next => setOriginalLanguage(next.join('|'))} />
                           </div>
                           <div className="space-y-2">
                             <LabelWithTooltip tooltip="Titles from any of the selected countries.">
-                              Countries of Origin {originCountry && `(${splitCodes(originCountry).length})`}
+                              Countries of Origin
                             </LabelWithTooltip>
-                            <Select value={NONE_VALUE} onValueChange={(value) => { if (value !== NONE_VALUE) setOriginCountry(prev => toggleCode(prev, value)); }}>
-                              <SelectTrigger>
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value={NONE_VALUE}>{originCountry ? 'Add a country' : 'Any'}</SelectItem>
-                                {sortedCountries.filter(country => !splitCodes(originCountry).includes(country.iso_3166_1)).map(country => (
-                                  <SelectItem key={country.iso_3166_1} value={country.iso_3166_1}>
-                                    {(country.english_name || country.iso_3166_1)} ({country.iso_3166_1.toUpperCase()})
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                            {renderCodeBadges(originCountry, (code) => {
-                              const match = sortedCountries.find(country => country.iso_3166_1 === code);
-                              return match ? (match.english_name || code) : code;
-                            }, setOriginCountry)}
+                            <FilterMultiSelect label="Countries of Origin" placeholder="Search countries…"
+                              options={sortedCountries.map(item => ({
+                                value: item.iso_3166_1,
+                                label: `${item.english_name || item.iso_3166_1} (${item.iso_3166_1})`,
+                              }))}
+                              value={splitCodes(originCountry)} onChange={next => setOriginCountry(next.join('|'))} />
                           </div>
                           <div className="space-y-2">
                             <LabelWithTooltip tooltip="Request translated titles and descriptions for this catalog where available. This does not filter titles.">
@@ -4640,18 +4089,10 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                             </SelectContent>
                           </Select>
                           {tmdbFilters.tvRegion && (
-                            <div className="flex flex-wrap gap-2">
-                              {TMDB_MOVIE_RELEASE_TYPE_OPTIONS.filter(item => ['1', '4', '6'].includes(item.value)).map(({ value, label }) => {
-                                const active = splitCodes(tmdbFilters.tvReleaseTypes).includes(value);
-                                return (
-                                  <Button key={value} type="button" size="sm" aria-pressed={active}
-                                    variant={active ? 'default' : 'outline'}
-                                    onClick={() => changeTmdbFilters({ tvReleaseTypes: toggleCode(tmdbFilters.tvReleaseTypes, value) })}>
-                                    {label}
-                                  </Button>
-                                );
-                              })}
-                            </div>
+                            <FilterMultiSelect label="Regional Appearance Type"
+                              options={TMDB_MOVIE_RELEASE_TYPE_OPTIONS.filter(item => ['1', '4', '6'].includes(item.value))}
+                              value={splitCodes(tmdbFilters.tvReleaseTypes)}
+                              onChange={next => changeTmdbFilters({ tvReleaseTypes: next.join('|') })} />
                           )}
                           <p className="text-xs text-muted-foreground">
                             TMDB may ignore release region and type for TV. Use Watch Region for streaming availability.
@@ -4720,19 +4161,9 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                           <Label>Content Rating</Label>
                         )}
                         {discoverSource === 'tmdb' && (catalogType === 'series' || certificationMode === 'exact') ? (
-                          <div className="flex flex-wrap gap-2">
-                            {!certificationCountry && <p className="text-xs text-muted-foreground">Choose a country first.</p>}
-                            {certificationOptions.map(({ certification }) => {
-                              const active = splitCodes(certificationValue).includes(certification);
-                              return (
-                                <Button key={certification} type="button" size="sm" aria-pressed={active}
-                                  variant={active ? 'default' : 'outline'}
-                                  onClick={() => setCertificationValue(prev => toggleCode(prev, certification))}>
-                                  {certification}
-                                </Button>
-                              );
-                            })}
-                          </div>
+                          <FilterMultiSelect label="Certification" disabled={!certificationCountry}
+                            options={certificationOptions.map(({ certification }) => ({ value: certification, label: certification }))}
+                            value={splitCodes(certificationValue)} onChange={next => setCertificationValue(next.join('|'))} />
                         ) : (
                           <Select
                             value={certificationValue || NONE_VALUE}
@@ -4820,8 +4251,8 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
               </CardHeader>
               <CardContent className="space-y-5">
                 {discoverSource === 'tmdb' && catalogType === 'movie' && (
-                  <div className="space-y-2" ref={peopleSearchRef}>
-                    <Label>People ({selectedPeople.length})</Label>
+                  <div className="space-y-2">
+                    <Label>People</Label>
                     <Select value={tmdbFilters.peopleRole} onValueChange={(peopleRole: typeof tmdbFilters.peopleRole) => changeTmdbFilters({ peopleRole })}>
                       <SelectTrigger aria-label="People roles"><SelectValue /></SelectTrigger>
                       <SelectContent>
@@ -4847,85 +4278,13 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                         </SelectContent>
                       </Select>
                     </div>
-                    <div className="flex gap-2">
-                      <Input
-                        placeholder="Search person (e.g. Denis Villeneuve)"
-                        value={peopleQuery}
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          setPeopleQuery(value);
-                          setActiveSearchDropdown(prev => (prev === 'person' ? null : prev));
-                          if (!value.trim()) {
-                            setPeopleResults([]);
-                          }
-                        }}
-                        onFocus={() => {
-                          if (peopleResults.length > 0) {
-                            setActiveSearchDropdown('person');
-                          }
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault();
-                            searchEntity('person', peopleQuery, setIsSearchingPeople, setPeopleResults);
-                          } else if (event.key === 'Escape') {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            setActiveSearchDropdown(null);
-                          }
-                        }}
-                      />
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => searchEntity('person', peopleQuery, setIsSearchingPeople, setPeopleResults)}
-                        disabled={isSearchingPeople || !peopleQuery.trim()}
-                      >
-                        {isSearchingPeople ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                      </Button>
-                    </div>
-                    {activeSearchDropdown === 'person' && peopleResults.length > 0 && (
-                      <div className="max-h-32 overflow-y-auto border rounded-md p-2 space-y-1">
-                        <div className="flex items-center justify-between pb-1 border-b">
-                          <p className="text-xs text-muted-foreground">{peopleResults.length} results</p>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-6 px-2 text-xs"
-                            onClick={() => setActiveSearchDropdown(null)}
-                          >
-                            Close
-                          </Button>
-                        </div>
-                        {peopleResults.map(person => (
-                          <div key={person.id} className="flex items-center justify-between gap-2 text-sm">
-                            <span className="truncate">{person.name || person.title || `ID ${person.id}`}</span>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                setSelectedPeople(prev => addUniqueItem(prev, toSelectionItem(person)));
-                                setActiveSearchDropdown(null);
-                              }}
-                            >
-                              Add
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {renderSelectedItems(selectedPeople, (id) => setSelectedPeople(prev => removeItemById(prev, id)), 'No people selected')}
+                    <ItemFilter label="People" placeholder="Search cast and crew…" value={selectedPeople}
+                      onChange={setSelectedPeople} search={query => searchEntity('person', query)} />
                   </div>
                 )}
 
-                <div className="space-y-2" ref={companySearchRef}>
-                  <Label>
-                    {discoverSource === 'tmdb'
-                      ? `Companies (${withCompanies.length} include / ${withoutCompanies.length} exclude)`
-                      : `Production Company (${withCompanies.length} selected)`}
-                  </Label>
+                <div className="space-y-2">
+                  <Label>{discoverSource === 'tmdb' ? 'Companies' : 'Production Company'}</Label>
                   {discoverSource === 'tmdb' && (
                     <div className="space-y-2">
                       <LabelWithTooltip tooltip="OR matches titles from any selected company. AND requires all selected companies to match.">
@@ -4945,206 +4304,27 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                       </Select>
                     </div>
                   )}
-                  <div className="flex gap-2">
-                    <Input
-                      placeholder={discoverSource === 'tmdb' ? 'Search company (e.g. Pixar)' : 'Search production company (e.g. Pixar)'}
-                      value={companyQuery}
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        setCompanyQuery(value);
-                        setActiveSearchDropdown(prev => (prev === 'company' ? null : prev));
-                        if (!value.trim()) {
-                          setCompanyResults([]);
-                        }
-                      }}
-                      onFocus={() => {
-                        if (companyResults.length > 0) {
-                          setActiveSearchDropdown('company');
-                        }
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter') {
-                          event.preventDefault();
-                          searchEntity('company', companyQuery, setIsSearchingCompanies, setCompanyResults);
-                        } else if (event.key === 'Escape') {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          setActiveSearchDropdown(null);
-                        }
-                      }}
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => searchEntity('company', companyQuery, setIsSearchingCompanies, setCompanyResults)}
-                      disabled={isSearchingCompanies || !companyQuery.trim()}
-                    >
-                      {isSearchingCompanies ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                    </Button>
-                  </div>
-                  {activeSearchDropdown === 'company' && companyResults.length > 0 && (
-                    <div className="max-h-32 overflow-y-auto border rounded-md p-2 space-y-1">
-                      <div className="flex items-center justify-between pb-1 border-b">
-                        <p className="text-xs text-muted-foreground">{companyResults.length} results</p>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 px-2 text-xs"
-                          onClick={() => setActiveSearchDropdown(null)}
-                        >
-                          Close
-                        </Button>
-                      </div>
-                      {companyResults.map(company => (
-                        <div key={company.id} className="flex items-center justify-between gap-2 text-sm">
-                          <span className="truncate">{company.name || company.title || `ID ${company.id}`}</span>
-                          {discoverSource === 'tmdb' ? (
-                            <div className="flex gap-1">
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => {
-                                  setWithCompanies(prev => addUniqueItem(prev, toSelectionItem(company)));
-                                  setWithoutCompanies(prev => removeItemById(prev, company.id));
-                                  setActiveSearchDropdown(null);
-                                }}
-                              >
-                                Include
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => {
-                                  setWithoutCompanies(prev => addUniqueItem(prev, toSelectionItem(company)));
-                                  setWithCompanies(prev => removeItemById(prev, company.id));
-                                  setActiveSearchDropdown(null);
-                                }}
-                              >
-                                Exclude
-                              </Button>
-                            </div>
-                          ) : (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                setWithCompanies([toSelectionItem(company)]);
-                                setWithoutCompanies([]);
-                                setActiveSearchDropdown(null);
-                              }}
-                            >
-                              Select
-                            </Button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
+                  {discoverSource === 'tmdb' ? (
+                    <ItemFilterPair group="Companies" search={query => searchEntity('company', query)}
+                      include={withCompanies} exclude={withoutCompanies}
+                      setInclude={setWithCompanies} setExclude={setWithoutCompanies} />
+                  ) : (
+                    <ItemFilter label="Production Company" single value={withCompanies.slice(0, 1)}
+                      search={query => searchEntity('company', query)} onChange={setWithCompanies} />
                   )}
-                  <div className={discoverSource === 'tmdb' ? 'grid grid-cols-1 md:grid-cols-2 gap-3' : 'grid grid-cols-1 gap-3'}>
-                    <div className="rounded-md border bg-muted/20 p-3 min-h-[72px]">
-                      <p className="text-xs font-medium mb-2">{discoverSource === 'tmdb' ? 'Included companies' : 'Selected production company'}</p>
-                      {renderSelectedItems(
-                        withCompanies,
-                        (id) => setWithCompanies(prev => removeItemById(prev, id)),
-                        discoverSource === 'tmdb' ? 'No included companies' : 'No production company selected'
-                      )}
-                    </div>
-                    {discoverSource === 'tmdb' && (
-                      <div className="rounded-md border bg-muted/20 p-3 min-h-[72px]">
-                        <p className="text-xs font-medium mb-2">Excluded companies</p>
-                        {renderSelectedItems(
-                          withoutCompanies,
-                          (id) => setWithoutCompanies(prev => removeItemById(prev, id)),
-                          'No excluded companies'
-                        )}
-                      </div>
-                    )}
-                  </div>
                 </div>
 
                 {discoverSource === 'tmdb' && catalogType === 'series' && (
-                  <div className="space-y-2" ref={networkSearchRef}>
-                    <Label>Networks ({withNetworks.length} selected)</Label>
-                    <div className="flex gap-2">
-                      <Input
-                        placeholder="Search network (e.g. HBO)"
-                        value={networkQuery}
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          setNetworkQuery(value);
-                          setActiveSearchDropdown(prev => (prev === 'network' ? null : prev));
-                          if (!value.trim()) {
-                            setNetworkResults([]);
-                          }
-                        }}
-                        onFocus={() => {
-                          if (networkResults.length > 0) {
-                            setActiveSearchDropdown('network');
-                          }
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault();
-                            searchEntity('network', networkQuery, setIsSearchingNetworks, setNetworkResults);
-                          } else if (event.key === 'Escape') {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            setActiveSearchDropdown(null);
-                          }
-                        }}
-                      />
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => searchEntity('network', networkQuery, setIsSearchingNetworks, setNetworkResults)}
-                        disabled={isSearchingNetworks || !networkQuery.trim()}
-                      >
-                        {isSearchingNetworks ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                      </Button>
-                    </div>
-                    {activeSearchDropdown === 'network' && networkResults.length > 0 && (
-                      <div className="max-h-32 overflow-y-auto border rounded-md p-2 space-y-1">
-                        <div className="flex items-center justify-between pb-1 border-b">
-                          <p className="text-xs text-muted-foreground">{networkResults.length} results</p>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-6 px-2 text-xs"
-                            onClick={() => setActiveSearchDropdown(null)}
-                          >
-                            Close
-                          </Button>
-                        </div>
-                        {networkResults.map(network => (
-                          <div key={network.id} className="flex items-center justify-between gap-2 text-sm">
-                            <span className="truncate">{network.name || `ID ${network.id}`}</span>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                setWithNetworks(prev => addUniqueItem(prev, toSelectionItem(network)));
-                                setActiveSearchDropdown(null);
-                              }}
-                            >
-                              Add
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {renderSelectedItems(withNetworks, (id) => setWithNetworks(prev => removeItemById(prev, id)), 'No networks selected')}
+                  <div className="space-y-2">
+                    <Label>Networks</Label>
+                    <ItemFilter label="Networks" value={withNetworks} onChange={setWithNetworks}
+                      search={query => searchEntity('network', query)} />
                   </div>
                 )}
 
                 {discoverSource === 'tmdb' && (
-                <div className="space-y-2" ref={keywordSearchRef}>
-                  <Label>Keywords ({withKeywords.length} include / {withoutKeywords.length} exclude)</Label>
+                <div className="space-y-2">
+                  <Label>Keywords</Label>
                   <div className="space-y-2">
                     <LabelWithTooltip tooltip="OR returns titles with any selected keyword. AND narrows results to titles containing all selected keywords.">
                       Keyword Match Mode
@@ -5162,164 +4342,9 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="flex gap-2">
-                    <Input
-                      placeholder="Search keyword (e.g. time travel)"
-                      value={keywordQuery}
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        setKeywordQuery(value);
-                        setActiveSearchDropdown(prev => (prev === 'keyword' ? null : prev));
-                        if (!value.trim()) {
-                          setKeywordResults([]);
-                        }
-                      }}
-                      onFocus={() => {
-                        if (keywordResults.length > 0) {
-                          setActiveSearchDropdown('keyword');
-                        }
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter') {
-                          event.preventDefault();
-                          searchEntity('keyword', keywordQuery, setIsSearchingKeywords, setKeywordResults);
-                        } else if (event.key === 'Escape') {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          setActiveSearchDropdown(null);
-                        }
-                      }}
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => searchEntity('keyword', keywordQuery, setIsSearchingKeywords, setKeywordResults)}
-                      disabled={isSearchingKeywords || !keywordQuery.trim()}
-                    >
-                      {isSearchingKeywords ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                    </Button>
-                  </div>
-                  {activeSearchDropdown === 'keyword' && keywordResults.length > 0 && (
-                    <div className="border rounded-md p-2 space-y-1">
-                      <div className="flex items-center justify-between pb-1 border-b">
-                        <div className="flex items-center gap-2">
-                          <p className="text-xs text-muted-foreground">{keywordResults.length} results</p>
-                          {keywordResults.length > 1 && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="h-6 px-2 text-xs"
-                              onClick={() => {
-                                const allIds = new Set(keywordResults.map(k => k.id));
-                                setSelectedKeywordIds(prev => prev.size === allIds.size ? new Set() : allIds);
-                              }}
-                            >
-                              {selectedKeywordIds.size === keywordResults.length ? 'Deselect All' : 'Select All'}
-                            </Button>
-                          )}
-                        </div>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 px-2 text-xs"
-                          onClick={() => { setActiveSearchDropdown(null); setSelectedKeywordIds(new Set()); }}
-                        >
-                          Close
-                        </Button>
-                      </div>
-                      <div className="max-h-40 overflow-y-auto space-y-1">
-                        {keywordResults.map(keyword => {
-                          const isAlreadyIncluded = withKeywords.some(k => k.id === keyword.id);
-                          const isAlreadyExcluded = withoutKeywords.some(k => k.id === keyword.id);
-                          return (
-                            <label
-                              key={keyword.id}
-                              className={`flex items-center gap-2 text-sm p-1 rounded cursor-pointer hover:bg-muted/40 ${
-                                isAlreadyIncluded ? 'opacity-50' : isAlreadyExcluded ? 'opacity-50' : ''
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                className="rounded border-input"
-                                checked={selectedKeywordIds.has(keyword.id)}
-                                onChange={(e) => {
-                                  setSelectedKeywordIds(prev => {
-                                    const next = new Set(prev);
-                                    if (e.target.checked) next.add(keyword.id);
-                                    else next.delete(keyword.id);
-                                    return next;
-                                  });
-                                }}
-                              />
-                              <span className="truncate flex-1">
-                                {keyword.name || keyword.title || `ID ${keyword.id}`}
-                                {isAlreadyIncluded && <span className="text-xs text-muted-foreground ml-1">(included)</span>}
-                                {isAlreadyExcluded && <span className="text-xs text-muted-foreground ml-1">(excluded)</span>}
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                      {selectedKeywordIds.size > 0 && (
-                        <div className="flex gap-2 pt-1 border-t">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="flex-1 h-7 text-xs"
-                            onClick={() => {
-                              keywordResults
-                                .filter(k => selectedKeywordIds.has(k.id))
-                                .forEach(k => {
-                                  setWithKeywords(prev => addUniqueItem(prev, toSelectionItem(k)));
-                                  setWithoutKeywords(prev => removeItemById(prev, k.id));
-                                });
-                              setSelectedKeywordIds(new Set());
-                            }}
-                          >
-                            Include {selectedKeywordIds.size} Selected
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="flex-1 h-7 text-xs"
-                            onClick={() => {
-                              keywordResults
-                                .filter(k => selectedKeywordIds.has(k.id))
-                                .forEach(k => {
-                                  setWithoutKeywords(prev => addUniqueItem(prev, toSelectionItem(k)));
-                                  setWithKeywords(prev => removeItemById(prev, k.id));
-                                });
-                              setSelectedKeywordIds(new Set());
-                            }}
-                          >
-                            Exclude {selectedKeywordIds.size} Selected
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div className="rounded-md border bg-muted/20 p-3 min-h-[72px]">
-                      <p className="text-xs font-medium mb-2">Included keywords</p>
-                      {renderSelectedItems(
-                        withKeywords,
-                        (id) => setWithKeywords(prev => removeItemById(prev, id)),
-                        'No included keywords'
-                      )}
-                    </div>
-                    <div className="rounded-md border bg-muted/20 p-3 min-h-[72px]">
-                      <p className="text-xs font-medium mb-2">Excluded keywords</p>
-                      {renderSelectedItems(
-                        withoutKeywords,
-                        (id) => setWithoutKeywords(prev => removeItemById(prev, id)),
-                        'No excluded keywords'
-                      )}
-                    </div>
-                  </div>
+                  <ItemFilterPair group="Keywords" search={query => searchEntity('keyword', query)}
+                    include={withKeywords} exclude={withoutKeywords}
+                    setInclude={setWithKeywords} setExclude={setWithoutKeywords} />
                 </div>
                 )}
               </CardContent>
@@ -5342,264 +4367,10 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                   </div>
                 ) : (
                   <>
-                    {/* ── Genre Include / Exclude ── */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-
-                      {/* Include Genres */}
-                      <div className="space-y-2">
-                        <Label>Include Genres</Label>
-                        <Select
-                          value=""
-                          onValueChange={(value) => {
-                            if (value && !anilistIncludeGenres.includes(value)) {
-                              setAnilistIncludeGenres(prev => [...prev, value]);
-                              setAnilistExcludeGenres(prev => prev.filter(g => g !== value));
-                            }
-                          }}
-                        >
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select genre to include" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {anilistGenreList.filter(g => !anilistIncludeGenres.includes(g)).map(genre => (
-                              <SelectItem key={genre} value={genre}>
-                                {genre}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        {anilistIncludeGenres.length > 0 ? (
-                          <div className="flex flex-wrap gap-2">
-                            {anilistIncludeGenres.map(genre => (
-                              <Badge key={genre} variant="secondary" className="gap-1 pl-2 pr-1 py-1">
-                                <span className="max-w-[180px] truncate">{genre}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => setAnilistIncludeGenres(prev => prev.filter(g => g !== genre))}
-                                  className="rounded-sm p-0.5 hover:bg-background/50"
-                                  aria-label={`Remove ${genre}`}
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </Badge>
-                            ))}
-                          </div>
-                        ) : (
-                          <p className="text-xs text-muted-foreground">No included genres</p>
-                        )}
-                      </div>
-
-                      {/* Exclude Genres */}
-                      <div className="space-y-2">
-                        <Label>Exclude Genres</Label>
-                        <Select
-                          value=""
-                          onValueChange={(value) => {
-                            if (value && !anilistExcludeGenres.includes(value)) {
-                              setAnilistExcludeGenres(prev => [...prev, value]);
-                              setAnilistIncludeGenres(prev => prev.filter(g => g !== value));
-                            }
-                          }}
-                        >
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select genre to exclude" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {anilistGenreList.filter(g => !anilistExcludeGenres.includes(g)).map(genre => (
-                              <SelectItem key={genre} value={genre}>
-                                {genre}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        {anilistExcludeGenres.length > 0 ? (
-                          <div className="flex flex-wrap gap-2">
-                            {anilistExcludeGenres.map(genre => (
-                              <Badge key={genre} variant="secondary" className="gap-1 pl-2 pr-1 py-1">
-                                <span className="max-w-[180px] truncate">{genre}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => setAnilistExcludeGenres(prev => prev.filter(g => g !== genre))}
-                                  className="rounded-sm p-0.5 hover:bg-background/50"
-                                  aria-label={`Remove ${genre}`}
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </Badge>
-                            ))}
-                          </div>
-                        ) : (
-                          <p className="text-xs text-muted-foreground">No excluded genres</p>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* ── Tag Include / Exclude ── */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-
-                      {/* Include Tags */}
-                      <div className="space-y-2">
-                        <Label>Include Tags ({anilistIncludeTags.length})</Label>
-                        <div className="flex gap-2">
-                          <Input
-                            placeholder="Search tag (e.g. Isekai, Time Travel)"
-                            value={anilistTagSearch}
-                            onChange={(event) => setAnilistTagSearch(event.target.value)}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter') {
-                                event.preventDefault();
-                                const tag = anilistTagSearch.trim();
-                                if (!tag) return;
-                                const matched = anilistAvailableTags.find(
-                                  t => t.toLowerCase() === tag.toLowerCase()
-                                );
-                                const tagToAdd = matched || tag;
-                                if (!anilistIncludeTags.includes(tagToAdd)) {
-                                  setAnilistIncludeTags(prev => [...prev, tagToAdd]);
-                                  setAnilistExcludeTags(prev => prev.filter(t => t !== tagToAdd));
-                                }
-                                setAnilistTagSearch('');
-                              } else if (event.key === 'Escape') {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                setAnilistTagSearch('');
-                              }
-                            }}
-                          />
-                          <Button
-                            type="button"
-                            variant="outline"
-                            disabled={!anilistTagSearch.trim()}
-                            onClick={() => {
-                              const tag = anilistTagSearch.trim();
-                              if (!tag) return;
-                              const matched = anilistAvailableTags.find(
-                                t => t.toLowerCase() === tag.toLowerCase()
-                              );
-                              const tagToAdd = matched || tag;
-                              if (!anilistIncludeTags.includes(tagToAdd)) {
-                                setAnilistIncludeTags(prev => [...prev, tagToAdd]);
-                                setAnilistExcludeTags(prev => prev.filter(t => t !== tagToAdd));
-                              }
-                              setAnilistTagSearch('');
-                            }}
-                          >
-                            Add
-                          </Button>
-                        </div>
-
-                        {/* Autocomplete dropdown — only visible while typing */}
-                        {anilistTagSearch.trim() && anilistAvailableTags.length > 0 && (
-                          <div className="max-h-40 overflow-y-auto border rounded-md p-2 space-y-1">
-                            <div className="flex items-center justify-between pb-1 border-b">
-                              <p className="text-xs text-muted-foreground">
-                                {anilistAvailableTags.filter(t =>
-                                  t.toLowerCase().includes(anilistTagSearch.toLowerCase())
-                                ).length} matching tags
-                              </p>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                className="h-6 px-2 text-xs"
-                                onClick={() => setAnilistTagSearch('')}
-                              >
-                                Close
-                              </Button>
-                            </div>
-                            {anilistAvailableTags
-                              .filter(t => t.toLowerCase().includes(anilistTagSearch.toLowerCase()))
-                              .slice(0, 20)
-                              .map(tag => (
-                                <div
-                                  key={tag}
-                                  className="flex items-center justify-between gap-2 text-sm"
-                                >
-                                  <span className="truncate">{tag}</span>
-                                  <div className="flex gap-1 shrink-0">
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="sm"
-                                      onClick={() => {
-                                        if (!anilistIncludeTags.includes(tag)) {
-                                          setAnilistIncludeTags(prev => [...prev, tag]);
-                                        }
-                                        setAnilistExcludeTags(prev => prev.filter(t => t !== tag));
-                                        setAnilistTagSearch('');
-                                      }}
-                                    >
-                                      Include
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="sm"
-                                      onClick={() => {
-                                        if (!anilistExcludeTags.includes(tag)) {
-                                          setAnilistExcludeTags(prev => [...prev, tag]);
-                                        }
-                                        setAnilistIncludeTags(prev => prev.filter(t => t !== tag));
-                                        setAnilistTagSearch('');
-                                      }}
-                                    >
-                                      Exclude
-                                    </Button>
-                                  </div>
-                                </div>
-                              ))}
-                          </div>
-                        )}
-
-                        {/* Selected include tags */}
-                        {anilistIncludeTags.length > 0 ? (
-                          <div className="flex flex-wrap gap-2">
-                            {anilistIncludeTags.map(tag => (
-                              <Badge key={tag} variant="secondary" className="gap-1 pl-2 pr-1 py-1">
-                                <span className="max-w-[180px] truncate">{tag}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => setAnilistIncludeTags(prev => prev.filter(t => t !== tag))}
-                                  className="rounded-sm p-0.5 hover:bg-background/50"
-                                  aria-label={`Remove ${tag}`}
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </Badge>
-                            ))}
-                          </div>
-                        ) : (
-                          <p className="text-xs text-muted-foreground">No included tags</p>
-                        )}
-                      </div>
-
-                      {/* Exclude Tags */}
-                      <div className="space-y-2">
-                        <Label>Exclude Tags ({anilistExcludeTags.length})</Label>
-                        <p className="text-xs text-muted-foreground mb-1">
-                          Use the tag search on the left and click "Exclude" to add tags here.
-                        </p>
-                        {anilistExcludeTags.length > 0 ? (
-                          <div className="flex flex-wrap gap-2">
-                            {anilistExcludeTags.map(tag => (
-                              <Badge key={tag} variant="secondary" className="gap-1 pl-2 pr-1 py-1">
-                                <span className="max-w-[180px] truncate">{tag}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => setAnilistExcludeTags(prev => prev.filter(t => t !== tag))}
-                                  className="rounded-sm p-0.5 hover:bg-background/50"
-                                  aria-label={`Remove ${tag}`}
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </Badge>
-                            ))}
-                          </div>
-                        ) : (
-                          <p className="text-xs text-muted-foreground">No excluded tags</p>
-                        )}
-                      </div>
-                    </div>
+                    <TagFilters group="Genres" options={anilistGenreList} include={anilistIncludeGenres}
+                      exclude={anilistExcludeGenres} setInclude={setAnilistIncludeGenres} setExclude={setAnilistExcludeGenres} />
+                    <TagFilters group="Tags" options={anilistAvailableTags} include={anilistIncludeTags}
+                      exclude={anilistExcludeTags} setInclude={setAnilistIncludeTags} setExclude={setAnilistExcludeTags} />
                   </>
                 )}
               </CardContent>
@@ -5613,40 +4384,8 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                 <CardDescription>Search and filter by animation studio.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
-                <div className="flex gap-2">
-                  <Input
-                    placeholder="Search studio (e.g. MAPPA, Bones, ufotable)"
-                    value={anilistStudioQuery}
-                    onChange={(e) => setAnilistStudioQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') { e.preventDefault(); searchAnilistStudios(anilistStudioQuery); }
-                    }}
-                  />
-                  <Button type="button" variant="outline"
-                    onClick={() => searchAnilistStudios(anilistStudioQuery)}
-                    disabled={isSearchingStudios || !anilistStudioQuery.trim()}>
-                    {isSearchingStudios ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                  </Button>
-                </div>
-                {anilistStudioResults.length > 0 && (
-                  <div className="max-h-32 overflow-y-auto border rounded-md p-2 space-y-1">
-                    {anilistStudioResults.map(studio => (
-                      <div key={studio.id} className="flex items-center justify-between gap-2 text-sm">
-                        <span className="truncate">{studio.name}</span>
-                        <Button type="button" variant="ghost" size="sm" onClick={() => {
-                          setAnilistSelectedStudios(prev => addUniqueItem(prev, { id: studio.id, label: studio.name }));
-                          setAnilistStudioResults([]);
-                          setAnilistStudioQuery('');
-                        }}>Add</Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {renderSelectedItems(
-                  anilistSelectedStudios,
-                  (id) => setAnilistSelectedStudios(prev => removeItemById(prev, id)),
-                  'No studios selected'
-                )}
+                <ItemFilter label="Studios" value={anilistSelectedStudios} onChange={setAnilistSelectedStudios}
+                  search={searchStudios} />
               </CardContent>
             </Card>
             )}
@@ -5816,23 +4555,14 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
               <CardContent className="space-y-4">
                 <div className="space-y-2">
                   <Label>Availability</Label>
-                  <div className="flex flex-wrap gap-2">
-                    {TMDB_AVAILABILITY.map(({ value, label }) => {
-                      const active = splitCodes(tmdbFilters.availability).includes(value);
-                      return (
-                        <Button type="button" key={value} size="sm" aria-pressed={active} disabled={!watchRegion}
-                          variant={active ? 'default' : 'outline'}
-                          onClick={() => changeTmdbFilters({ availability: toggleCode(tmdbFilters.availability, value) })}>
-                          {label}
-                        </Button>
-                      );
-                    })}
-                  </div>
+                  <FilterMultiSelect label="Availability" disabled={!watchRegion} options={TMDB_AVAILABILITY}
+                    value={splitCodes(tmdbFilters.availability)}
+                    onChange={next => changeTmdbFilters({ availability: next.join('|') })} />
                   <p className="text-xs text-muted-foreground">
                     {watchRegion ? 'Choose any combination. Leave empty to allow all types.' : 'Select a watch region to filter by availability.'}
                   </p>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label>Watch Region</Label>
                     <Select value={watchRegion || NONE_VALUE} onValueChange={(value) => {
@@ -5872,66 +4602,16 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="space-y-2">
-                    <LabelWithTooltip tooltip="Include shows titles on the providers you click. Exclude hides titles available on any of them.">
-                      Clicking a Provider
-                    </LabelWithTooltip>
-                    <Select value={providerPickMode} onValueChange={(value: 'include' | 'exclude') => setProviderPickMode(value)}>
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="include">Includes it</SelectItem>
-                        <SelectItem value="exclude">Excludes it</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="tmdb-provider-filter">Provider Search</Label>
-                    <Input
-                      id="tmdb-provider-filter"
-                      placeholder="Filter providers..."
-                      value={providerFilter}
-                      onChange={(event) => setProviderFilter(event.target.value)}
-                    />
-                  </div>
                 </div>
-
-                {isLoadingProviders && (
+                {isLoadingProviders && watchRegion ? (
                   <div className="flex items-center gap-2 text-sm text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin" />
                     Loading providers for selected region...
                   </div>
-                )}
-
-                {!isLoadingProviders && watchRegion && filteredProviders.length > 0 && (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-52 overflow-y-auto border rounded-md p-2">
-                    {filteredProviders.map(provider => {
-                      const selected = watchProviders.some(item => item.id === provider.provider_id);
-                      const excluded = withoutWatchProviders.some(item => item.id === provider.provider_id);
-                      return (
-                        <Button
-                          key={provider.provider_id}
-                          type="button"
-                          variant={selected ? 'default' : excluded ? 'destructive' : 'outline'}
-                          size="sm"
-                          className="justify-start"
-                          onClick={() => handleToggleProvider(provider)}
-                        >
-                          <span className="truncate">{provider.provider_name}</span>
-                        </Button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {watchRegion && (
-                  <div>
-                    <p className="text-xs text-muted-foreground mb-1">Selected providers</p>
-                    {renderSelectedItems(watchProviders, (id) => setWatchProviders(prev => removeItemById(prev, id)), 'No providers selected')}
-                    <p className="text-xs text-muted-foreground mt-3 mb-1">Excluded providers</p>
-                    {renderSelectedItems(withoutWatchProviders, (id) => setWithoutWatchProviders(prev => removeItemById(prev, id)), 'No providers excluded')}
-                  </div>
+                ) : watchRegion && (
+                  <ItemFilterPair group="Providers" options={providerOptions}
+                    include={watchProviders} exclude={withoutWatchProviders}
+                    setInclude={setWatchProviders} setExclude={setWithoutWatchProviders} />
                 )}
               </CardContent>
             </Card>
@@ -6252,9 +4932,11 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                   </div>
                 ) : (
                   <p className="text-sm text-muted-foreground text-center py-4">
-                    {discoverSource === 'tmdb' && (tmdbFilters.hideUnknownGenres || (catalogType === 'series' && certificationValue))
-                      ? 'No matches on the first TMDB page. The catalog checks additional pages.'
-                      : 'No results found with current filters. Try broadening your criteria.'}
+                    {discoverSource === 'tmdb' && tmdbFilters.hideUnknownGenres
+                      ? 'No matches in the TMDB pages checked. Try broadening your filters.'
+                      : discoverSource === 'tmdb' && catalogType === 'series' && certificationValue
+                        ? 'No matches on the first TMDB page. The catalog checks additional pages.'
+                        : 'No results found with current filters. Try broadening your criteria.'}
                   </p>
                 )}
               </CardContent>

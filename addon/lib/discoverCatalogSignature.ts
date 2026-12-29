@@ -35,9 +35,11 @@ function computeDiscoverSignature(catalogConfig: any): string | null {
   const params = getDiscoverParams(catalogConfig);
   if (!params || typeof params !== 'object' || Array.isArray(params)) return null;
 
+  // Bypass previously cached pages that discarded titles with incomplete genre data.
+  const checkGenres = params._hideUnknownGenres === true || params._hideUnknownGenres === 'true';
   return crypto
     .createHash('md5')
-    .update(stableStringify(params))
+    .update(stableStringify(checkGenres ? ['genre-v2', params] : params))
     .digest('hex')
     .substring(0, 8);
 }

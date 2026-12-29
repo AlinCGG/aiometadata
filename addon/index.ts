@@ -54,7 +54,7 @@ const { readWholeCatalog, shuffledPage } = require("./utils/wholeShuffle");
 const { randomPage } = require("./utils/randomPages");
 const { isLandscapeCatalogConfig } = require("./utils/catalogPosterShape");
 const { getFavorites, getWatchList } = require("./lib/getPersonalLists");
-const { filterDiscoverItems, hasLocalFilters, localDiscoverFilters } = require('./lib/tmdbDiscoverFilters');
+const { TMDB_DISCOVER_PAGE_SIZE, discoverScanLimit, filterDiscoverItems, hasLocalFilters, localDiscoverFilters } = require('./lib/tmdbDiscoverFilters');
 const { resolveDynamicTmdbDiscoverParams } = require('./lib/tmdbDiscoverDateTokens');
 const { applyCatalogKeyArgs, applyCatalogKeyStamps, hiddenCatalogGenre } = require('./lib/catalogKeyArgs');
 const { blurImage, convertBannerToBackground, normaliseBannerOptions } = require('./utils/imageProcessor');
@@ -2992,13 +2992,25 @@ addon.get("/api/tmdb/discover/preview", async (req, res) => {
     const resolvedParams = resolveDynamicTmdbDiscoverParams(params, {
       timezone: typeof queryParams.timezone === 'string' ? queryParams.timezone : queryParams._timezone
     });
-    resolvedParams.page = 1;
+    const discover = mediaType === 'movie' ? moviedb.discoverMovie : moviedb.discoverTv;
+    const readDetails = mediaType === 'movie' ? moviedb.movieInfo : moviedb.tvInfo;
+    // Match the saved catalog's first-page scan bound when filling genre gaps.
+    const maxPages = filters.requireGenres ? discoverScanLimit(1, filters) : 1;
+    const items = [];
+    let totalResults = 0;
+    for (let page = 1; page <= maxPages; page++) {
+      const response = await discover({ ...resolvedParams, page }, config);
+      if (page === 1) totalResults = response?.total_results || 0;
+      if (!response?.results?.length) break;
+      const matches = await filterDiscoverItems(
+        response.results, filters,
+        id => moviedb.tvContentRatings(id, config),
+        id => readDetails({ id, language: resolvedParams.language }, config)
+      );
+      items.push(...matches.slice(0, TMDB_DISCOVER_PAGE_SIZE - items.length));
+      if (items.length >= TMDB_DISCOVER_PAGE_SIZE || page >= (response.total_pages || 1)) break;
+    }
 
-    const response = mediaType === 'movie'
-      ? await moviedb.discoverMovie(resolvedParams, config)
-      : await moviedb.discoverTv(resolvedParams, config);
-
-    const items = await filterDiscoverItems(response?.results || [], filters, id => moviedb.tvContentRatings(id, config));
     const results = items.map(item => ({
       id: item.id,
       title: item.title || item.name,
@@ -3007,7 +3019,7 @@ addon.get("/api/tmdb/discover/preview", async (req, res) => {
       release_date: item.release_date || item.first_air_date,
     }));
 
-    return res.json({ results, total_results: hasLocalFilters(filters) ? null : response?.total_results || 0 });
+    return res.json({ results, total_results: hasLocalFilters(filters) ? null : totalResults });
   } catch (error) {
     consola.error("[TMDB Discover Preview] Error:", error.message);
     return res.status(error.response?.status || 500).json({ error: error.message });
