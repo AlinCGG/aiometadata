@@ -1,7 +1,12 @@
 node_modules
 npm-debug.log
 Dockerfile
+# Pass only revision references to the build stage. Keep Git objects,
+# configuration, credentials, hooks and reflogs out of the build context.
 .git
+!.git/HEAD
+!.git/refs/heads/**
+!.git/packed-refs
 .gitignore
 .env
 dist

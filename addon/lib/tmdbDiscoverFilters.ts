@@ -7,6 +7,7 @@ export const TMDB_DISCOVER_PAGE_SIZE = 20;
 
 export interface DiscoverFilters {
   requireGenres: boolean;
+  requirePosters: boolean;
   country: string;
   ratings: string[];
 }
@@ -17,13 +18,14 @@ export function localDiscoverFilters(params: Record<string, unknown>, tv: boolea
     ? params._tvRatings.split('|').map(v => v.trim()).filter(Boolean) : [];
   return {
     requireGenres: params._hideUnknownGenres === true || params._hideUnknownGenres === 'true',
+    requirePosters: params._hideMissingPosters === true || params._hideMissingPosters === 'true',
     country,
     ratings,
   };
 }
 
 export function hasLocalFilters(filters: DiscoverFilters): boolean {
-  return filters.requireGenres || filters.ratings.length > 0;
+  return filters.requireGenres || filters.requirePosters || filters.ratings.length > 0;
 }
 
 // Limit cold detail and rating lookups, including in the first-page preview.
@@ -60,7 +62,7 @@ function genreState(item: GenreFields | null | undefined): boolean | undefined {
   return ids.length ? false : undefined;
 }
 
-export async function filterDiscoverItems<T extends GenreFields & { id: number }>(
+export async function filterDiscoverItems<T extends GenreFields & { id: number; poster_path?: unknown }>(
   items: T[],
   filters: DiscoverFilters,
   readRatings: (id: string) => Promise<{ results?: Array<{ iso_3166_1: string; rating: string }> }>,
@@ -68,6 +70,11 @@ export async function filterDiscoverItems<T extends GenreFields & { id: number }
 ): Promise<T[]> {
   if (!hasLocalFilters(filters)) return items;
   const matches = await mapWithConcurrency(items, 4, async item => {
+    // Discover already includes the poster path. Drop empty rows before any
+    // genre, rating or runtime lookup and reconsider them on the next read.
+    if (filters.requirePosters && (typeof item.poster_path !== 'string' || !/^\/[^/\s]+$/.test(item.poster_path))) {
+      return false;
+    }
     if (filters.requireGenres && !genreState(item)) {
       // Only ambiguous or empty Discover rows need the cached title details.
       try {

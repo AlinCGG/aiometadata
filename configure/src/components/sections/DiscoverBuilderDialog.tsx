@@ -527,6 +527,7 @@ const TMDB_DEFAULTS = {
   tvRegion: '',
   tvReleaseTypes: '',
   hideUnknownGenres: false,
+  hideMissingPosters: false,
   certificationMax: '',
   dropdown: 'genre',
   randomize: false,
@@ -2559,6 +2560,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
 
     if (tmdbFilters.displayLanguage) params.language = tmdbFilters.displayLanguage;
     if (tmdbFilters.hideUnknownGenres) params._hideUnknownGenres = true;
+    if (tmdbFilters.hideMissingPosters) params._hideMissingPosters = true;
     if (tmdbFilters.year) {
       params[catalogType === 'movie' ? 'primary_release_year' : 'first_air_date_year'] = Number(tmdbFilters.year);
     }
@@ -3760,6 +3762,13 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                     )}
                     <CatalogSwitch label="Hide titles without genres" checked={tmdbFilters.hideUnknownGenres}
                       onChange={hideUnknownGenres => changeTmdbFilters({ hideUnknownGenres })} />
+                    <CatalogSwitch label="Hide titles without posters" checked={tmdbFilters.hideMissingPosters}
+                      onChange={hideMissingPosters => changeTmdbFilters({ hideMissingPosters })} />
+                    {(tmdbFilters.hideUnknownGenres || tmdbFilters.hideMissingPosters) && (
+                      <p className="text-xs text-muted-foreground">
+                        Hidden titles can return after a catalog refresh when TMDB adds the missing information.
+                      </p>
+                    )}
                     <CatalogSwitch label="Randomize results" checked={tmdbFilters.randomize}
                       onChange={randomize => changeTmdbFilters({ randomize })} />
                     <CatalogSwitch label="Discover only (hide from Home)" checked={tmdbFilters.discoverOnly}
@@ -4932,7 +4941,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                   </div>
                 ) : (
                   <p className="text-sm text-muted-foreground text-center py-4">
-                    {discoverSource === 'tmdb' && tmdbFilters.hideUnknownGenres
+                    {discoverSource === 'tmdb' && (tmdbFilters.hideUnknownGenres || tmdbFilters.hideMissingPosters)
                       ? 'No matches in the TMDB pages checked. Try broadening your filters.'
                       : discoverSource === 'tmdb' && catalogType === 'series' && certificationValue
                         ? 'No matches on the first TMDB page. The catalog checks additional pages.'

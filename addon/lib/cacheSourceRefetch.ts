@@ -13,15 +13,24 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  * bypassing those would turn one refresh into hundreds of upstream calls.
  */
 
-const store = new AsyncLocalStorage<{ refetch: boolean }>();
+const store = new AsyncLocalStorage<{ since: number }>();
 
-function runWithSourceRefetch<T>(fn: () => T): T {
-  return store.run({ refetch: true }, fn);
+function runWithSourceRefetch<T>(fn: () => T, maxPageAgeSeconds = 0): T {
+  // A background refresh can wrap a shuffle rebuild. Keep the outer refresh
+  // boundary so all its pages see the same newly fetched Discover results.
+  if (store.getStore()) return fn();
+  return store.run({ since: Date.now() - maxPageAgeSeconds * 1000 }, fn);
 }
 
 function sourceRefetchRequested(): boolean {
-  return store.getStore()?.refetch === true;
+  return !!store.getStore();
 }
 
-export { runWithSourceRefetch, sourceRefetchRequested };
-module.exports = { runWithSourceRefetch, sourceRefetchRequested };
+// Filtered Discover pages overlap. Reuse an upstream page fetched during this
+// rebuild even when a later output page scans the same prefix again.
+function sourcePageFreshSince(): number | undefined {
+  return store.getStore()?.since;
+}
+
+export { runWithSourceRefetch, sourceRefetchRequested, sourcePageFreshSince };
+module.exports = { runWithSourceRefetch, sourceRefetchRequested, sourcePageFreshSince };

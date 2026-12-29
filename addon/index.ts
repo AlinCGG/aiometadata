@@ -2994,8 +2994,8 @@ addon.get("/api/tmdb/discover/preview", async (req, res) => {
     });
     const discover = mediaType === 'movie' ? moviedb.discoverMovie : moviedb.discoverTv;
     const readDetails = mediaType === 'movie' ? moviedb.movieInfo : moviedb.tvInfo;
-    // Match the saved catalog's first-page scan bound when filling genre gaps.
-    const maxPages = filters.requireGenres ? discoverScanLimit(1, filters) : 1;
+    // Match the saved catalog's first-page scan bound when filling gaps left by missing metadata.
+    const maxPages = filters.requireGenres || filters.requirePosters ? discoverScanLimit(1, filters) : 1;
     const items = [];
     let totalResults = 0;
     for (let page = 1; page <= maxPages; page++) {
@@ -7181,7 +7181,8 @@ addon.get('/api/config/addon-info', (req, res) => {
 
   res.json({
     requiresAddonPassword: !!process.env.ADDON_PASSWORD,
-    addonVersion: ADDON_VERSION
+    addonVersion: ADDON_VERSION,
+    addonCommit: buildInfo.commit || null
   });
 });
 

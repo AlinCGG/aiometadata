@@ -123,7 +123,9 @@ interface ShuffleRequest {
 export async function cachedShuffle<T extends Pool>(key: string, ttl: number, load: () => Promise<T>): Promise<T> {
   const { cacheWrap } = require('../lib/getCache');
   const refreshAfter = envInt('CATALOG_SHUFFLE_REFRESH_AFTER', 3600, 0);
-  return cacheWrap(key, () => runWithSourceRefetch(load), ttl, {
+  // A new draw may reuse recent filtered source pages. An actual refresh
+  // already has its own, stricter boundary from the refresh-ahead worker.
+  return cacheWrap(key, () => runWithSourceRefetch(load, ttl), ttl, {
     maxRetries: 0,
     refreshAhead: refreshAfter > 0,
     refreshAfterSeconds: refreshAfter,

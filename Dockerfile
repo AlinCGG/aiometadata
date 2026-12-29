@@ -3,6 +3,8 @@ WORKDIR /app
 COPY package*.json package-lock.json* ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY . .
+# Optional override when building from an archive without Git references.
+ARG GIT_COMMIT
 RUN npm run build && npm run build:backend
 
 FROM mirror.gcr.io/library/node:26-alpine AS runner

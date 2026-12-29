@@ -73,6 +73,58 @@ test('a genre lookup failure still enforces the selected TV ratings', async () =
   assert.deepEqual(matches, []);
 });
 
+test('poster filtering works for movie and TV previews and saved catalogs without extra lookups', async () => {
+  const items = [{ id: 1 }, { id: 2, poster_path: null }, { id: 3, poster_path: '  ' },
+    { id: 4, poster_path: '/poster.jpg' }, { id: 5, backdrop_path: '/wide.jpg' },
+    { id: 6, poster_path: '/art.png' }, { id: 7, poster_path: 'null' }];
+  for (const tv of [false, true]) {
+    const filters = localDiscoverFilters({ _hideMissingPosters: true }, tv);
+    assert.deepEqual(filters, localDiscoverFilters({ _hideMissingPosters: 'true' }, tv));
+    assert.equal(hasLocalFilters(filters), true);
+    const matches = await filterDiscoverItems(items, filters, assert.fail, assert.fail);
+    assert.deepEqual(matches.map(item => item.id), [4, 6]);
+    const disabled = localDiscoverFilters({ _hideMissingPosters: 'false' }, tv);
+    assert.equal(await filterDiscoverItems(items, disabled, assert.fail, assert.fail), items);
+  }
+});
+
+test('each refresh can restore a title when its missing poster or genre becomes available', async () => {
+  const filters = localDiscoverFilters({ _hideMissingPosters: true, _hideUnknownGenres: true,
+    _tvCountry: 'US', _tvRatings: 'TV-G' }, true);
+  const details = [];
+  const ratings = [];
+  const read = async rows => (await filterDiscoverItems(rows, filters, async id => {
+    ratings.push(id);
+    return { results: [{ iso_3166_1: 'US', rating: 'TV-G' }] };
+  }, async id => { details.push(id); return { genres: [] }; })).map(item => item.id);
+  const noPoster = { id: 1, poster_path: null, genre_ids: [18] };
+  const noGenre = { id: 2, poster_path: '/two.jpg', genre_ids: [] };
+  assert.deepEqual(await read([noPoster, noGenre, { id: 3 }]), []);
+  assert.deepEqual(details, [2]);
+  assert.deepEqual(ratings, []);
+  const withPoster = { ...noPoster, poster_path: '/one.jpg' };
+  const withGenre = { ...noGenre, genre_ids: [16] };
+  assert.deepEqual(await read([withPoster, withGenre]), [1, 2]);
+  assert.deepEqual(details, [2]);
+  assert.deepEqual(ratings, ['1', '2']);
+});
+
+test('a background refresh requires fresh Discover pages even inside a cached shuffle', async () => {
+  const { runWithSourceRefetch, sourcePageFreshSince } = require('../dist/server/lib/cacheSourceRefetch');
+  assert.equal(sourcePageFreshSince(), undefined);
+  const start = Date.now();
+  await runWithSourceRefetch(async () => {
+    const since = sourcePageFreshSince();
+    assert.ok(since >= start);
+    await runWithSourceRefetch(async () => {
+      await Promise.resolve();
+      assert.equal(sourcePageFreshSince(), since);
+    }, 86400);
+  });
+  assert.equal(sourcePageFreshSince(), undefined);
+  runWithSourceRefetch(() => assert.ok(sourcePageFreshSince() <= Date.now() - 86400000), 86400);
+});
+
 test('Stremio year, order and certification choices only override their own filter for this request', () => {
   const params = Object.freeze({ _dropdown: 'year', with_original_language: 'ko|ja', with_origin_country: 'KR|JP' });
   assert.equal(withTmdbDropdown(params, true, '2022').primary_release_year, 2022);

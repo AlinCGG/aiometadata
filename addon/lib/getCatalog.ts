@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-AIOMetadata-FSL-linking
 // Copyright (C) 2021-2026 cedya77 and AIOMetadata contributors, see NOTICE
 require("dotenv").config();
+import { sourcePageFreshSince } from './cacheSourceRefetch';
+import { tmdbImageUrl, tmdbPosterSize } from '../utils/tmdbImageSize';
 import { getGenreList } from "./getGenreList.js";
 import { stampListedAt } from "../utils/listedAt";
 import { getLanguages } from "./getLanguages.js";
@@ -59,7 +61,6 @@ import { anilistRequiresAuth } from '../utils/anilistAccess';
 import { withResolvedSeason } from './animeSeason';
 import { UserConfig } from '../types/index.js';
 
-const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p/w500';
 const TVDB_IMAGE_BASE = 'https://artworks.thetvdb.com';
 
 /** MAL and AniList media status values, mapped to the labels Jikan uses in meta. */
@@ -1181,7 +1182,7 @@ async function getTmdbAndMdbListCatalog(type: string, id: string, genre: string,
         const filtered = await filteredDiscoverPage({
           mediaType, filters,
           parameters, page: discoverPage, runtimeGte, runtimeLte, language, config,
-          ttl: catalogConfig?.cacheTTL || CATALOG_TTL(),
+          ttl: catalogConfig?.cacheTTL ?? CATALOG_TTL(),
         });
         if (filtered.items.length === 0) {
           logger.info(`[TMDB Discover] No results matching local filters for ${id} at page ${discoverPage}`);
@@ -1203,6 +1204,12 @@ async function getTmdbAndMdbListCatalog(type: string, id: string, genre: string,
           }, undefined, { enableErrorCaching: true, maxRetries: 2, config: metaConfig }, metaType as any, includeVideos);
 
           if (result && result.meta) {
+            // A title can gain a poster before its older per-title cache expires.
+            // Keep any real provider art and never mutate the shared metadata.
+            if (filters.requirePosters && item.poster_path &&
+                (!result.meta.poster || /(?:^|\/)missing_poster\.png(?:[?#]|$)/i.test(result.meta.poster))) {
+              return { ...result.meta, poster: tmdbImageUrl(tmdbPosterSize(), item.poster_path) };
+            }
             return result.meta;
           }
         } catch (error: any) {
@@ -1495,16 +1502,17 @@ async function filteredDiscoverPage(opts: {
 }): Promise<{ items: any[]; ended: boolean }> {
   const { mediaType, filters, parameters, page, runtimeGte, runtimeLte, language, config, ttl } = opts;
   const { page: _page, ...shape } = parameters;
-  const signature = createHash('md5').update(JSON.stringify([mediaType, shape, runtimeGte, runtimeLte, filters])).digest('hex').slice(0, 16);
+  const recheck = filters.requireGenres || filters.requirePosters;
+  const since = recheck ? sourcePageFreshSince() : undefined;
+  const signature = createHash('md5').update(JSON.stringify([mediaType, shape, runtimeGte, runtimeLte, filters, ttl])).digest('hex').slice(0, 16);
   const wanted = page * TMDB_DISCOVER_PAGE_SIZE;
   const lastScanned = discoverScanLimit(page, filters);
-  const version = filters.requireGenres ? 'v3' : 'v2';
 
-  const kept: number[] = [];
+  const kept: Array<{ id: number; poster_path?: string }> = [];
   let ended = false;
   // TMDB discover serves no page past its 500th, so the scan ends there however many pages TMDB says it has.
   for (let tmdbPage = 1; kept.length < wanted && tmdbPage <= Math.min(lastScanned, 500); tmdbPage++) {
-    const chunk = await cacheWrapGlobal(`tmdb-discover-filtered:${version}:${signature}:${tmdbPage}`, async () => {
+    const chunk = await cacheWrapGlobal(`tmdb-discover-filtered:v4:${signature}:${tmdbPage}`, async () => {
       const discover = mediaType === 'movie' ? moviedb.discoverMovie : moviedb.discoverTv;
       const response = await discover({ ...parameters, page: tmdbPage }, config);
       if (!response || !Array.isArray(response.results)) throw new Error(`TMDB discover page ${tmdbPage} came back without results`);
@@ -1515,28 +1523,33 @@ async function filteredDiscoverPage(opts: {
         id => readDetails({ id, language: parameters.language }, config)
       );
       const checked = await mapWithLimit(candidates, async (item: any) => {
-        if (runtimeGte === null && runtimeLte === null) return item.id;
+        const row = filters.requirePosters ? { id: item.id, poster_path: item.poster_path } : { id: item.id };
+        if (runtimeGte === null && runtimeLte === null) return row;
         try {
           const details = await moviedb.tvInfo({ id: item.id, language }, config);
           const runtime: number | null = await resolveSeriesRuntime(details);
-          if (runtime === null) return item.id;
+          if (runtime === null) return row;
           if (runtimeGte !== null && runtime < runtimeGte) return null;
           if (runtimeLte !== null && runtime > runtimeLte) return null;
-          return item.id;
+          return row;
         } catch {
-          return item.id;
+          return row;
         }
       });
-      return { ids: checked.filter((tmdbId: any) => tmdbId !== null), totalPages: Number(response.total_pages) || 0 };
-    }, ttl, { resultClassifier: classifyResultAllowEmpty });
-    kept.push(...(chunk?.ids || []));
+      return { items: checked.filter(row => row !== null), totalPages: Number(response.total_pages) || 0, checkedAt: Date.now() };
+    }, ttl, {
+      resultClassifier: classifyResultAllowEmpty,
+      // Never rebuild a fresh catalog from an old list of hidden titles.
+      accept: since === undefined ? undefined : (cached: { checkedAt: number }) => cached.checkedAt >= since,
+    });
+    kept.push(...(chunk?.items || []));
     if (tmdbPage >= Math.min(chunk?.totalPages || 0, 500)) {
       ended = true;
       break;
     }
   }
 
-  const items = kept.slice((page - 1) * TMDB_DISCOVER_PAGE_SIZE, wanted).map((tmdbId) => ({ id: tmdbId }));
+  const items = kept.slice((page - 1) * TMDB_DISCOVER_PAGE_SIZE, wanted);
   return { items, ended: ended && items.length === 0 };
 }
 

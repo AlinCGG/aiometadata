@@ -25,6 +25,7 @@ export function Header() {
   const [shouldLoadChangelog, setShouldLoadChangelog] = useState(false);
   const [isChangelogOpen, setIsChangelogOpen] = useState(false);
   const [isEditingName, setIsEditingName] = useState(false);
+  const [addonCommit, setAddonCommit] = useState<string | null>(null);
   const [isAboutOpen, setIsAboutOpen] = useState(false);
   const [nameInput, setNameInput] = useState('');
   const [isLoginOpen, setIsLoginOpen] = useState(false);
@@ -114,9 +115,14 @@ export function Header() {
   }, []);
 
   useEffect(() => {
-    fetch("/api/config/addon-info")
+    fetch("/api/config/addon-info", { cache: "no-cache" })
       .then(res => res.json())
-      .then(data => setRequireAddonPassword(!!data.requiresAddonPassword))
+      .then(data => {
+        setRequireAddonPassword(!!data.requiresAddonPassword);
+        if (typeof data.addonCommit === 'string' && /^[a-f0-9]{40}$/i.test(data.addonCommit)) {
+          setAddonCommit(data.addonCommit);
+        }
+      })
       .catch(() => setRequireAddonPassword(false));
   }, []);
 
@@ -493,6 +499,17 @@ export function Header() {
                   >
                     v{addonVersion}
                   </button>
+                  {addonCommit && (
+                    <a
+                      className="text-xs text-muted-foreground hover:text-foreground hover:underline whitespace-nowrap"
+                      href={`https://github.com/AlinCGG/aiometadata/commit/${addonCommit}`}
+                      title={`Installed commit ${addonCommit}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Commit <code>{addonCommit.slice(0, 8)}</code>
+                    </a>
+                  )}
                 </>
               )}
             </div>
