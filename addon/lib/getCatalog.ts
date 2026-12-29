@@ -3839,6 +3839,8 @@ async function getMergedCatalog(
 
   const seenIds = new Set<string>(cursor?.seenIds || []);
 
+  const entryOf = (s: any) => config.catalogs?.find((c: any) => c.id === s.catalogId && c.type === s.catalogType);
+
   const fetchSourcePage = async (src: any, srcPage: number): Promise<{ items: any[]; rawLength: number }> => {
     try {
       const effectiveGenre = sourceGenre || await hiddenCatalogGenre(config, userUUID, src.catalogId, src.catalogType) || '';
