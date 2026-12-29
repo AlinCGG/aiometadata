@@ -14,10 +14,12 @@ const orders = new Map<string, { at: number; items: Promise<any[]> }>();
 export interface Pool {
   metas: any[];
   partial?: boolean;
+  listed?: number | { Movie: number; Series: number };
 }
 
 /** An external addon advances by its raw response length, even when fewer titles survive parsing. */
-export type SourceReader = (page: number, offset: number) => Promise<Pool & { advance: number }>;
+export type SourcePage = Pool & { advance: number; width?: number };
+export type SourceReader = (page: number, offset: number) => Promise<SourcePage>;
 
 function collector(limit: number) {
   const metas: any[] = [];
@@ -113,30 +115,34 @@ interface ShuffleRequest {
   scope: string;
   skip: number;
   pageSize: number;
-  load: (limit: number) => Promise<Pool>;
+  limit: number;
+  load: () => Promise<Pool>;
   filter: (items: any[]) => Promise<any[]>;
 }
 
-export async function shuffledPage({ scope, skip, pageSize, load, filter }: ShuffleRequest): Promise<any[]> {
+export async function cachedShuffle<T extends Pool>(key: string, ttl: number, load: () => Promise<T>): Promise<T> {
   const { cacheWrap } = require('../lib/getCache');
-  const limit = envInt('CATALOG_SHUFFLE_MAX_ITEMS', 500, 1);
-  const ttl = envInt('CATALOG_SHUFFLE_TTL', 21600, 0);
   const refreshAfter = envInt('CATALOG_SHUFFLE_REFRESH_AFTER', 3600, 0);
+  return cacheWrap(key, () => runWithSourceRefetch(load), ttl, {
+    maxRetries: 0,
+    refreshAhead: refreshAfter > 0,
+    refreshAfterSeconds: refreshAfter,
+    // Never replace a complete list with a failed or incomplete refresh.
+    resultClassifier: (value: Pool) => value?.partial || !value?.metas?.length
+      ? { type: 'SKIP_CACHE', ttl: 0 }
+      : { type: 'SUCCESS', ttl: null },
+  });
+}
+
+export async function shuffledPage({ scope, skip, pageSize, limit, load, filter }: ShuffleRequest): Promise<any[]> {
+  const ttl = envInt('CATALOG_SHUFFLE_TTL', 21600, 0);
   // Source URLs and account credentials must never be exposed in Redis key names or logs.
   const hash = createHash('sha256').update(scope).digest('hex');
   const key = `catalog:shuffle:v1:${limit}:${ttl}:${hash}`;
   const orderKey = withEpoch(key);
 
   async function deal(): Promise<any[]> {
-    const pool: Pool = await cacheWrap(key, () => runWithSourceRefetch(() => load(limit)), ttl, {
-      maxRetries: 0,
-      refreshAhead: refreshAfter > 0,
-      refreshAfterSeconds: refreshAfter,
-      // Never replace a complete list with a failed or incomplete refresh.
-      resultClassifier: (value: Pool) => value?.partial || !value?.metas?.length
-        ? { type: 'SKIP_CACHE', ttl: 0 }
-        : { type: 'SUCCESS', ttl: null },
-    });
+    const pool = await cachedShuffle(key, ttl, load);
     // Watched status may have changed since the pool was built. Keep the cached titles unfiltered.
     return shuffleMetas(await filter(pool.metas.map(meta => ({ ...meta }))));
   }

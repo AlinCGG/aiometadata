@@ -13,7 +13,7 @@ import { getFlixPatrolMetas } from "../utils/flixpatrolUtils.js";
 import { fetchResume, parseResumeItems, fetchListPage, parseListItems, fetchPickItems, parsePickItems, publicMetaDBListType, publicMetaDBListId, WATCHLIST_CATALOG_ID } from "../utils/publicmetadbUtils.js";
 import { mapWithLimit } from "../utils/concurrency.js";
 import { envInt } from '../utils/envNumber';
-import { readShuffleSources, type Pool, type SourceReader } from '../utils/wholeShuffle';
+import { readShuffleSources, type SourceReader } from '../utils/wholeShuffle';
 import { MERGED_CATALOG_MODE, mergeModeOf } from './collectionBuilder/mergeModes';
 import { sourceFilterOptions, sourceForFilter } from './collectionBuilder/mergeSourceFilter';
 const anilist = require('./anilist');
@@ -3663,15 +3663,15 @@ function mergedPlan(catalogId: string, genre: string, config: UserConfig) {
   return { catalogConfig, validSources, mergeMode, sourceGenre };
 }
 
-/** A snapshot uses private offsets instead of borrowing the viewer's live pagination cursors. */
-export async function loadShuffleSources(
+/** Readers accept arbitrary pages without borrowing the live catalog cursors. */
+export function shuffleSourcePlan(
   type: string, catalogId: string, genre: string, language: string, config: UserConfig, userUUID: string, limit: number
-): Promise<Pool> {
+): { readers: SourceReader[]; mode: string; genre?: string } {
   const merged = catalogId.startsWith('merged.');
   const plan = merged ? mergedPlan(catalogId, genre, config) : {
     validSources: [{ catalogId, catalogType: type }], mergeMode: 'sequential', sourceGenre: genre,
   };
-  if (!plan?.validSources.length) return { metas: [] };
+  if (!plan?.validSources.length) return { readers: [], mode: 'sequential' };
 
   const { validSources, mergeMode, sourceGenre } = plan;
   const owner = accountOwner(config);
@@ -3681,13 +3681,14 @@ export async function loadShuffleSources(
     const srcConfig = merged ? viewerConfigFor(config, owner, id) : config;
     const entry = srcConfig.catalogs?.find((c: any) => c.id === id && c.type === srcType);
     let effectiveGenre = sourceGenre;
-    const externalIds = new Set<string>();
     return async (page, offset) => {
-      if (page === 1 && merged && !effectiveGenre) {
+      // The first page may already be in Redis, in which case this reader starts elsewhere.
+      if (merged && !effectiveGenre) {
         effectiveGenre = await hiddenCatalogGenre(config, userUUID, id, srcType) || '';
       }
       let metas: any[] = [];
       let advance: number;
+      let listed;
       let partial = false;
       if (id.startsWith('custom.') || id.startsWith('stremthru.')) {
         const url = entry?.sourceUrl || entry?.source;
@@ -3695,8 +3696,9 @@ export async function loadShuffleSources(
         // Fetch a fresh list only on a pool miss or refresh. Per-title enrichment stays cached.
         const batch = await fetchStremThruCatalog(url, offset, effectiveGenre, true);
         advance = batch.length;
-        // An addon can repeat its first page or overlap the preceding batch. Count raw rows
-        // for its next skip but avoid enriching the same title twice.
+        listed = pageMarks(batch).listed;
+        // Cached pages must be independent of which others this reader has seen.
+        const externalIds = new Set<string>();
         const items = [];
         for (const item of batch) {
           if (!item?.id || externalIds.has(item.id)) continue;
@@ -3718,15 +3720,20 @@ export async function loadShuffleSources(
         }, { config: srcConfig, freshCatalog: true });
         metas = result?.metas || [];
         advance = metas.length;
+        listed = result?.listed;
         partial = !!result?.partial || !!result?.error;
       }
       if (merged) metas = metas.map(meta => ({ ...meta, _artSource: `${id}:${srcType}` }));
-      return { metas, advance, partial };
+      return { metas, advance, partial, listed };
     };
   });
 
-  const pool = await readShuffleSources(readers, mergeMode, limit);
-  if (merged && sourceGenre && sourceGenre !== 'None') pool.metas = filterMetasByGenre(pool.metas, sourceGenre);
+  return { readers, mode: mergeMode, genre: merged ? sourceGenre : undefined };
+}
+
+export async function loadShuffleSources(plan: ReturnType<typeof shuffleSourcePlan>, limit: number) {
+  const pool = await readShuffleSources(plan.readers, plan.mode, limit);
+  if (plan.genre && plan.genre !== 'None') pool.metas = filterMetasByGenre(pool.metas, plan.genre);
   return pool;
 }
 

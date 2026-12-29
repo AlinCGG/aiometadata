@@ -11,7 +11,7 @@ const addon = express();
 // Honor X-Forwarded-* headers from reverse proxies (e.g., Traefik) so req.protocol reflects HTTPS
 //addon.set('trust proxy', true);
 
-const { getCatalog, loadShuffleSources, filterShufflePool } = require("./lib/getCatalog");
+const { getCatalog, shuffleSourcePlan, loadShuffleSources, filterShufflePool } = require("./lib/getCatalog");
 const { applyCatalogFilters, catalogFiltersActive, withUnreleased } = require("./utils/catalogFilters");
 const { cursorKey, cursorAudience, resolveStartPage, fillFilteredPage, fillOnce, pageMarks } = require("./lib/catalogPagination");
 const { registerInProcessRoute } = require("./lib/inProcessRoutes");
@@ -51,6 +51,7 @@ const { resolveTmdbDiscoverApiKey, resolveTvdbDiscoverApiKey, normalizeTmdbDisco
 const { normalizeRedirectUri } = require("./utils/oauthRedirect");
 const { shuffleMetas } = require("./utils/mergedCatalog");
 const { readWholeCatalog, shuffledPage } = require("./utils/wholeShuffle");
+const { randomPage } = require("./utils/randomPages");
 const { isLandscapeCatalogConfig } = require("./utils/catalogPosterShape");
 const { getFavorites, getWatchList } = require("./lib/getPersonalLists");
 const { resolveDynamicTmdbDiscoverParams } = require('./lib/tmdbDiscoverDateTokens');
@@ -5226,8 +5227,8 @@ const catalogRoute = async function (req, res) {
     // Set by any branch whose handler already ran applyCatalogFilters internally
     // (external addon catalogs filter before computing their pagination cursor).
     let filtersAlreadyApplied = false;
-    // Set where the whole catalog was shuffled, so its page is not shuffled again.
-    let shuffledWhole = false;
+    // Both shuffle strategies already order the response before slicing.
+    let alreadyShuffled = false;
     const shuffle = catalogConfig?.randomizePerPage && req.params.forJellyfin !== '1';
     const cursorCatalog = /^(custom|stremthru|merged)\./.test(cleanId);
 
@@ -5429,19 +5430,35 @@ const catalogRoute = async function (req, res) {
       const audience = cursorAudience(viewerProfile() || accountOwner(config), config._ratingOverride, requestTags);
       // Include viewer, effective configuration (including merged sources) and query, never the offset.
       const scope = stableStringify([userUUID, audience, language, keyForPage(1), config]);
-      const metas = await shuffledPage({
-        scope, skip: legacySkip || 0, pageSize: catalogPageSize,
-        load: (limit: number) => cursorCatalog
-          ? loadShuffleSources(actualType, cleanId, genreName, language, config, userUUID, limit)
-          : readWholeCatalog((page: number) => cacheWrapper(
-              userUUID, keyForPage(page), () => runCatalogPage(page, (page - 1) * catalogPageSize),
-              { ...cacheOptions, freshCatalog: true }
-            ), limit),
+      const whole = getSetting('CATALOG_SHUFFLE_MODE') === 'catalog';
+      const limit = Math.max(1, parseInt(getSetting('CATALOG_SHUFFLE_MAX_ITEMS'), 10) || 1000);
+      const plan = cursorCatalog
+        ? shuffleSourcePlan(actualType, cleanId, genreName, language, config, userUUID, limit)
+        : null;
+      const readNumbered = (page: number) => cacheWrapper(
+        userUUID, keyForPage(page), () => runCatalogPage(page, (page - 1) * catalogPageSize),
+        { ...cacheOptions, freshCatalog: true }
+      );
+      const request = {
+        scope, skip: Math.max(0, legacySkip || 0), pageSize: catalogPageSize, limit,
         filter: (items: any[]) => filterShufflePool(items, { type: actualType, config, catalogConfig, cleanId }),
-      });
+      };
+      const metas = whole
+        ? await shuffledPage({
+            ...request,
+            load: () => plan ? loadShuffleSources(plan, limit) : readWholeCatalog(readNumbered, limit),
+          })
+        : await randomPage({
+            ...request,
+            genre: plan?.genre,
+            readers: plan?.readers ?? [async (page: number) => {
+              const result = await readNumbered(page);
+              return { ...result, metas: result?.metas || [], advance: result?.metas?.length || 0, width: catalogPageSize };
+            }],
+          });
       responseData = { metas };
       filtersAlreadyApplied = true;
-      shuffledWhole = true;
+      alreadyShuffled = true;
     } else if (catalogFiltersActive({ config, catalogConfig, cleanId }) && req.params.forJellyfin === '1') {
       const read = await readPage(catalogPage, legacySkip);
       const raw = read?.metas || [];
@@ -5516,7 +5533,7 @@ const catalogRoute = async function (req, res) {
 
 
 
-    if (catalogConfig?.randomizePerPage && !shuffledWhole && Array.isArray(responseData?.metas) && responseData.metas.length > 1) {
+    if (catalogConfig?.randomizePerPage && !alreadyShuffled && Array.isArray(responseData?.metas) && responseData.metas.length > 1) {
       responseData = req.params.forJellyfin === '1'
         ? { ...responseData, randomize: true }
         : { ...responseData, metas: shuffleMetas(responseData.metas) };

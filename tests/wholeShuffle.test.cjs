@@ -80,7 +80,7 @@ test('the first page reuses the pool and reapplies filters, while a scroll keeps
     },
   } };
   const page = (skip, scope = 'private-token') => shuffledPage({
-    scope, skip, pageSize: 2,
+    scope, skip, pageSize: 2, limit: 500,
     load: async () => { calls++; return { metas: rows('a', 'b', 'c', 'd') }; },
     filter: async items => items.filter(item => item.id !== hidden),
   });

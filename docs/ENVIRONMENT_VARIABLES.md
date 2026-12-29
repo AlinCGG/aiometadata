@@ -606,17 +606,20 @@ These caps bound the per-process heap used by module-level caches. The defaults 
 
 ### Randomize Order in Stremio
 
-The first page loads a list of unique titles, including for custom addons, StremThru and merged catalogs. Redis stores that list. Each new first page reapplies the viewer's filters and shuffles the list. Later pages use the same order in the same server process for up to six hours or until the next first page. With multiple instances, use sticky sessions. Jellyfin keeps its own pagination.
+Enable **Randomize Order** on a catalog. The default `page` strategy chooses a source page at random and shuffles its titles. Redis caches the first page for its size and count, plus each page drawn. Later openings can reuse both. Custom addons and StremThru use the first batch size to calculate `skip`. A merged catalog starts with a random source and rotates sources as you scroll. Jellyfin keeps its own pagination.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `CATALOG_SHUFFLE_MAX_ITEMS` | `500` | Maximum unique titles per list before filtering. Titles beyond the limit cannot appear. Raise it to include longer catalogs at the cost of more requests and memory. |
-| `CATALOG_SHUFFLE_TTL` | `21600` | Redis lifetime in seconds. An expired or missing list loads on demand. Set to `0` to rebuild on every first page. |
-| `CATALOG_SHUFFLE_REFRESH_AFTER` | `3600` | Age in seconds when the next first page serves the cached list and starts a background refresh. Set to `0` to disable. If at least as long as the TTL, the regular refresh-ahead window applies. |
+| `CATALOG_SHUFFLE_MODE` | `page` | Draw pages on demand. Set `catalog` to load and shuffle a full list up to the title limit. |
+| `CATALOG_SHUFFLE_MAX_ITEMS` | `1000` | In page mode, the range of source positions to sample from in each source and the maximum number of titles per scroll. In catalog mode, the maximum unique titles to load before filtering. |
+| `CATALOG_SHUFFLE_TTL` | `21600` | Redis lifetime in seconds for each page or full list. Set to `0` to disable reuse across openings. |
+| `CATALOG_SHUFFLE_REFRESH_AFTER` | `3600` | After this age in seconds, the next read of that entry serves its cached contents and starts a background refresh. Set to `0` to disable. At or above the TTL the regular refresh-ahead window applies. |
 
-With the defaults, opening a row after one hour triggers an update while the cached titles appear immediately. Once the update succeeds, reopening the row includes new titles in the draw. They can land on any page. A refresh leaves a scroll in progress alone. No requests are made for idle rows. The provider may have its own cache.
+For a 1,000-title catalog with 20 titles per page, a typical cold opening reads page one and one of 50 pages. It takes one list request if page one is drawn. With page one cached, a new draw usually needs zero or one list request. Filters, unavailable sources, background refreshes and title metadata can add requests. Idle catalogs generate no shuffle traffic.
 
-Refreshes use `CATALOG_REFRESH_AHEAD_ENABLED`, its concurrency limit and Redis locks. An empty or explicitly incomplete refresh leaves the existing copy in place until expiry. The limit applies to a merged catalog as a whole. An addon must support pagination for titles beyond its first response to be available.
+Providers without counts use the configured range. An out-of-range draw falls back to the first page and temporarily reduces the range. Addons with variable batch sizes can leave gaps, and sources ignoring `skip` can only show what they return. Use `catalog` for a single shuffle across all fetched titles and for sources requiring sequential offsets.
+
+Filters run on cached titles. The server remembers drawn pages and deduplicates titles while scrolling, until a new first page, process restart, eviction or six hours. Use sticky sessions across multiple workers. Refreshes follow `CATALOG_REFRESH_AHEAD_ENABLED`, its concurrency limit and Redis locks. New titles can appear once the corresponding page is fetched or successfully refreshed and selected. A provider may also cache its own responses.
 
 ### `MAX_CATALOGS`
 - **Optional**: Yes

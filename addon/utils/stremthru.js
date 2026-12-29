@@ -174,6 +174,12 @@ async function fetchStremThruCatalog(catalogUrl, skip = 0, genre, strict = false
       return [];
     }
     logger.debug(`Successfully fetched ${data.metas.length} items from catalog (skip: ${skip}, genre: ${genre || 'all'})`);
+    if (strict) {
+      const total = data.totalItems ?? data.total_results ?? data.total ?? data.listed;
+      if (Number.isSafeInteger(total) && total >= skip + data.metas.length) {
+        require('../lib/catalogPagination').withListedTotal(data.metas, total);
+      }
+    }
     return data.metas;
   } catch (err) {
     // Some addons return 404 for a skip past the end. Other errors must not truncate a cached list.
