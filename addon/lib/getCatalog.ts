@@ -37,6 +37,8 @@ import { getMeta } from './getMeta.js';
 import { fetchLumiereList, lumiereApiBase, lumiereListOf } from '../utils/lumiereLists.js';
 const { getSetting }: any = require('./settingsService');
 const { resolveSeriesRuntime }: any = require('./tmdbSeriesRuntime');
+import { tmdbDropdownOptions, withTmdbDropdown } from './collectionBuilder/tmdbDiscoverOptions';
+import { filterDiscoverItems, hasLocalFilters, localDiscoverFilters, type DiscoverFilters } from './tmdbDiscoverFilters';
 import { resolveDynamicTmdbDiscoverParams } from './tmdbDiscoverDateTokens.js';
 import { roundRobinInterleaveTagged, mergedDedupKey, filterMetasByGenre, normalizeGenreKey } from '../utils/mergedCatalog.js';
 const { getTvmazeScheduleCatalog } = require('./tvmazeScheduleCatalog');
@@ -1107,10 +1109,12 @@ async function getTmdbAndMdbListCatalog(type: string, id: string, genre: string,
     const mediaType = isMovieCatalog ? 'movie' : 'tv';
     const discoverMetadata = catalogConfig?.metadata?.discover || {};
     const storedParams = discoverMetadata?.params || catalogConfig?.metadata?.discoverParams || {};
-    const rawParams = storedParams && typeof storedParams === 'object' && !Array.isArray(storedParams)
+    let rawParams: Record<string, any> = storedParams && typeof storedParams === 'object' && !Array.isArray(storedParams)
       ? { ...storedParams }
       : {};
-    if (genre && genre.toLowerCase() !== 'none') {
+    if (tmdbDropdownOptions(rawParams, isMovieCatalog)) {
+      if (genre) rawParams = withTmdbDropdown(rawParams, isMovieCatalog, genre);
+    } else if (genre && genre.toLowerCase() !== 'none') {
       const genreList = await getGenreList('tmdb', language, type === 'movie' ? 'movie' : 'series', config);
       const genreId = genreList.find((g: any) => g.name.toLowerCase() === genre.toLowerCase())?.id;
       if (genreId) {
@@ -1125,7 +1129,8 @@ async function getTmdbAndMdbListCatalog(type: string, id: string, genre: string,
     const discoverPage = typeof page === 'number' ? page : parseInt(String(page), 10) || 1;
     // TMDB discover serves no page past its 500th.
     if (discoverPage > 500) return endOfList();
-    const resolvedParams = resolveDynamicTmdbDiscoverParams(rawParams, { timezone: config.timezone });
+    const filters = localDiscoverFilters(rawParams, isSeriesCatalog);
+    const resolvedParams = resolveDynamicTmdbDiscoverParams(rawParams, { timezone: rawParams.timezone || config.timezone });
     const parameters = sanitizeTmdbDiscoverParams(
       resolvedParams,
       language,
@@ -1154,9 +1159,9 @@ async function getTmdbAndMdbListCatalog(type: string, id: string, genre: string,
 
     try {
       let results: any[];
-      // Left unset under a runtime filter, which narrows the list locally.
+      // A locally filtered list no longer has the total reported by TMDB.
       let reportedTotal: unknown;
-      if (runtimeGte === null && runtimeLte === null) {
+      if (runtimeGte === null && runtimeLte === null && !hasLocalFilters(filters)) {
         const response = mediaType === 'movie'
           ? await moviedb.discoverMovie(parameters, config)
           : await moviedb.discoverTv(parameters, config);
@@ -1168,25 +1173,29 @@ async function getTmdbAndMdbListCatalog(type: string, id: string, genre: string,
         results = response.results;
         reportedTotal = (response as any).total_results;
       } else {
-        const filtered = await runtimeFilteredDiscoverPage({
+        const filtered = await filteredDiscoverPage({
+          mediaType, filters,
           parameters, page: discoverPage, runtimeGte, runtimeLte, language, config,
           ttl: catalogConfig?.cacheTTL || CATALOG_TTL(),
         });
         if (filtered.items.length === 0) {
-          logger.info(`[TMDB Discover] No results within the runtime range for ${id} at page ${discoverPage}`);
+          logger.info(`[TMDB Discover] No results matching local filters for ${id} at page ${discoverPage}`);
           return filtered.ended ? endOfList() : [];
         }
         results = filtered.items;
       }
 
+      // Include the catalog language in the metadata cache key as well as the request.
+      const displayLanguage = parameters.language;
+      const metaConfig = displayLanguage === config.language ? config : { ...config, language: displayLanguage };
       const metaType = mediaType === 'movie' ? 'movie' : 'series';
       const metas = await mapWithLimit(results, async (item: any) => {
         const stremioId = `tmdb:${item.id}`;
 
         try {
           const result = await cacheWrapMetaSmart(userUUID, stremioId, async () => {
-            return await getMeta(metaType, language, stremioId, config, userUUID, includeVideos);
-          }, undefined, { enableErrorCaching: true, maxRetries: 2, config }, metaType as any, includeVideos);
+            return await getMeta(metaType, displayLanguage, stremioId, metaConfig, userUUID, includeVideos);
+          }, undefined, { enableErrorCaching: true, maxRetries: 2, config: metaConfig }, metaType as any, includeVideos);
 
           if (result && result.meta) {
             return result.meta;
@@ -1469,7 +1478,9 @@ function withTmdbListedTotal(metas: any[], totalResults: unknown): any[] {
   return withListedTotal(metas, Math.min(totalResults, TMDB_MAX_LISTED));
 }
 
-async function runtimeFilteredDiscoverPage(opts: {
+async function filteredDiscoverPage(opts: {
+  mediaType: 'movie' | 'tv';
+  filters: DiscoverFilters;
   parameters: Record<string, any>;
   page: number;
   runtimeGte: number | null;
@@ -1478,20 +1489,25 @@ async function runtimeFilteredDiscoverPage(opts: {
   config: UserConfig;
   ttl: number;
 }): Promise<{ items: any[]; ended: boolean }> {
-  const { parameters, page, runtimeGte, runtimeLte, language, config, ttl } = opts;
+  const { mediaType, filters, parameters, page, runtimeGte, runtimeLte, language, config, ttl } = opts;
   const { page: _page, ...shape } = parameters;
-  const signature = createHash('md5').update(JSON.stringify([shape, runtimeGte, runtimeLte])).digest('hex').slice(0, 16);
+  const signature = createHash('md5').update(JSON.stringify([mediaType, shape, runtimeGte, runtimeLte, filters])).digest('hex').slice(0, 16);
   const wanted = page * TMDB_DISCOVER_PAGE_SIZE;
-  const lastScanned = page + envInt('TMDB_RUNTIME_FILTER_EXTRA_PAGES', 20, 0);
+  // Keep cold TV rating lookups bounded even for a very rare rating.
+  const scanLimit = page + envInt('TMDB_RUNTIME_FILTER_EXTRA_PAGES', 20, 0);
+  const lastScanned = hasLocalFilters(filters) ? Math.min(scanLimit, page * 3) : scanLimit;
 
   const kept: number[] = [];
   let ended = false;
   // TMDB discover serves no page past its 500th, so the scan ends there however many pages TMDB says it has.
   for (let tmdbPage = 1; kept.length < wanted && tmdbPage <= Math.min(lastScanned, 500); tmdbPage++) {
-    const chunk = await cacheWrapGlobal(`tmdb-discover-runtime:v1:${signature}:${tmdbPage}`, async () => {
-      const response = await moviedb.discoverTv({ ...parameters, page: tmdbPage }, config);
+    const chunk = await cacheWrapGlobal(`tmdb-discover-filtered:v2:${signature}:${tmdbPage}`, async () => {
+      const discover = mediaType === 'movie' ? moviedb.discoverMovie : moviedb.discoverTv;
+      const response = await discover({ ...parameters, page: tmdbPage }, config);
       if (!response || !Array.isArray(response.results)) throw new Error(`TMDB discover page ${tmdbPage} came back without results`);
-      const checked = await mapWithLimit(response.results, async (item: any) => {
+      const candidates = await filterDiscoverItems(response.results, filters, id => moviedb.tvContentRatings(id, config));
+      const checked = await mapWithLimit(candidates, async (item: any) => {
+        if (runtimeGte === null && runtimeLte === null) return item.id;
         try {
           const details = await moviedb.tvInfo({ id: item.id, language }, config);
           const runtime: number | null = await resolveSeriesRuntime(details);
@@ -1853,6 +1869,8 @@ function sanitizeTmdbDiscoverParams(
     'first_air_date.gte',
     'first_air_date.lte',
     'include_null_first_air_dates',
+    'region',
+    'with_release_type',
     'screened_theatrically',
     'timezone',
     'with_networks',
@@ -1886,7 +1904,7 @@ function sanitizeTmdbDiscoverParams(
   }
 
   // Watch provider filter requires region
-  if (!!sanitized.with_watch_providers && !sanitized.watch_region) {
+  if (!sanitized.watch_region) {
     delete sanitized.with_watch_providers;
     delete sanitized.with_watch_monetization_types;
   } else if (!!sanitized.with_watch_providers && !sanitized.with_watch_monetization_types) {
@@ -1916,7 +1934,10 @@ function sanitizeTmdbDiscoverParams(
     delete sanitized['primary_release_date.gte'];
     delete sanitized['primary_release_date.lte'];
     delete sanitized.primary_release_year;
-    delete sanitized.region;
+    // Experimental regional appearance for TV, restricted to Premiere, Digital and TV.
+    if (!sanitized.region || !/^[146](\|[146])*$/.test(String(sanitized.with_release_type))) {
+      delete sanitized.with_release_type;
+    }
   }
 
   return sanitized;

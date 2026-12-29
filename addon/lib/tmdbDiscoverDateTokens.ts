@@ -7,6 +7,8 @@ const RELATIVE_DATE_PRESET_KEYS = new Set([
   'this_week',
   'this_month',
   'last_month',
+  'last_6_months',
+  'next_3_months',
   'this_year',
   'last_year',
   'last_5_years',
@@ -16,6 +18,7 @@ const RELATIVE_DATE_PRESET_KEYS = new Set([
 // A rolling window of whole days: last_N_days runs from N days ago to today, next_N_days from today to N days ahead.
 const ROLLING_DAYS_PATTERN = /^(last|next)_(\d{1,5})_days$/;
 const MAX_ROLLING_DAYS = 36500;
+const ROLLING_YEARS_PATTERN = /^last_([1-9]\d?|100)_years$/;
 
 function rollingDays(preset: string): { direction: 'last' | 'next'; days: number } | null {
   const match = ROLLING_DAYS_PATTERN.exec(preset);
@@ -26,7 +29,7 @@ function rollingDays(preset: string): { direction: 'last' | 'next'; days: number
 
 /** A preset the server resolves against today: a named window or a rolling number of days. */
 function isRelativeDatePreset(preset: string): boolean {
-  return RELATIVE_DATE_PRESET_KEYS.has(preset) || rollingDays(preset) !== null;
+  return RELATIVE_DATE_PRESET_KEYS.has(preset) || ROLLING_YEARS_PATTERN.test(preset) || rollingDays(preset) !== null;
 }
 
 const TMDB_DYNAMIC_DATE_FIELDS = new Set([
@@ -44,7 +47,7 @@ const TMDB_DYNAMIC_DATE_FIELDS = new Set([
 // Built from the preset set so a new preset cannot parse but resolve to nothing,
 // or be rejected here while every other layer accepts it.
 const DATE_TOKEN_PATTERN = new RegExp(
-  `^${TMDB_DISCOVER_DATE_TOKEN_PREFIX}:(${[...RELATIVE_DATE_PRESET_KEYS].join('|')}|(?:last|next)_\\d{1,5}_days):(from|to)$`
+  `^${TMDB_DISCOVER_DATE_TOKEN_PREFIX}:(${[...RELATIVE_DATE_PRESET_KEYS].join('|')}|(?:last|next)_\\d{1,5}_days|last_\\d{1,3}_years):(from|to)$`
 );
 
 interface DateToken {
@@ -139,6 +142,18 @@ function getDateRangeFromRelativePreset(preset: string, timezone: string, nowInp
   const toDate = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
   const fromDate = new Date(toDate.getTime());
 
+  const years = ROLLING_YEARS_PATTERN.exec(preset);
+  const months = years ? -12 * Number(years[1]) : preset === 'last_year' ? -12
+    : preset === 'last_6_months' ? -6 : preset === 'next_3_months' ? 3 : 0;
+  if (months) {
+    // Clamp month ends, e.g. February 29 becomes February 28 in a non-leap year.
+    const edge = new Date(Date.UTC(year, month + months, 0, 12));
+    edge.setUTCDate(Math.min(day, edge.getUTCDate()));
+    return months < 0
+      ? { from: formatUtcDate(edge), to: formatUtcDate(toDate) }
+      : { from: formatUtcDate(toDate), to: formatUtcDate(edge) };
+  }
+
   const rolling = rollingDays(preset);
   if (rolling) {
     const edge = new Date(toDate.getTime());
@@ -153,15 +168,6 @@ function getDateRangeFromRelativePreset(preset: string, timezone: string, nowInp
       break;
     case 'last_month':
       fromDate.setUTCDate(fromDate.getUTCDate() - 30);
-      break;
-    case 'last_year':
-      fromDate.setUTCFullYear(fromDate.getUTCFullYear() - 1);
-      break;
-    case 'last_5_years':
-      fromDate.setUTCFullYear(fromDate.getUTCFullYear() - 5);
-      break;
-    case 'last_10_years':
-      fromDate.setUTCFullYear(fromDate.getUTCFullYear() - 10);
       break;
     default:
       return null;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-AIOMetadata-FSL-linking
 // Copyright (C) 2021-2026 cedya77 and AIOMetadata contributors, see NOTICE
 require("dotenv").config();
+import { tmdbDropdownOptions } from './collectionBuilder/tmdbDiscoverOptions';
 import { getGenreList } from "./getGenreList";
 import { getLanguages } from "./getLanguages";
 import { fetchMDBListGenres } from "../utils/mdbList";
@@ -381,6 +382,8 @@ function createTMDBDiscoverCatalog(userCatalog: any, movieGenres: string[] = [],
     }
 
     const catalogType = userCatalog.displayType || userCatalog.type;
+    const params = userCatalog.metadata?.discover?.params || {};
+    genres = tmdbDropdownOptions(params, userCatalog.type === 'movie') || genres;
     const genreOptions = genres.length > 0
     ? (userCatalog.showInHome ? genres : ['None', ...genres])
     : ['None'];

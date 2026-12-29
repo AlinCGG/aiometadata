@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-AIOMetadata-FSL-linking
 // Copyright (C) 2021-2026 cedya77 and AIOMetadata contributors, see NOTICE
+import { MOVIE_SORT_OPTIONS, TV_SORT_OPTIONS, TMDB_AVAILABILITY } from '@shared/tmdbDiscoverOptions';
+import { languageOptions } from '@/data/languages';
+import { timezoneOptionsWith } from '@/data/timezones';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useConfig, CatalogConfig } from '@/contexts/ConfigContext';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -39,8 +42,12 @@ type SearchEntity = 'person' | 'company' | 'keyword' | 'network';
 type JoinMode = 'or' | 'and';
 /** A rolling window of whole days, up to today or from today. */
 type RollingDaysKey = `last_${number}_days` | `next_${number}_days`;
+type RollingYearsKey = `last_${number}_years`;
 type DatePresetKey =
   | RollingDaysKey
+  | RollingYearsKey
+  | 'last_6_months'
+  | 'next_3_months'
   | 'today'
   | 'this_week'
   | 'this_month'
@@ -49,6 +56,7 @@ type DatePresetKey =
   | 'last_year'
   | 'last_5_years'
   | 'last_10_years'
+  | 'era_2020s'
   | 'era_2010s'
   | 'era_2000s'
   | 'era_1990s'
@@ -57,6 +65,9 @@ type DatePresetKey =
   | 'custom';
 type RelativeDatePresetKey =
   | RollingDaysKey
+  | RollingYearsKey
+  | 'last_6_months'
+  | 'next_3_months'
   | 'today'
   | 'this_week'
   | 'this_month'
@@ -132,38 +143,6 @@ interface SelectionItem {
   label: string;
 }
 
-const MOVIE_SORT_OPTIONS = [
-  { value: 'popularity.desc', label: 'Popularity (High to Low)' },
-  { value: 'popularity.asc', label: 'Popularity (Low to High)' },
-  { value: 'primary_release_date.desc', label: 'Release Date (Newest)' },
-  { value: 'primary_release_date.asc', label: 'Release Date (Oldest)' },
-  { value: 'title.asc', label: 'Title (A-Z)' },
-  { value: 'title.desc', label: 'Title (Z-A)' },
-  { value: 'original_title.asc', label: 'Original Title (A-Z)' },
-  { value: 'original_title.desc', label: 'Original Title (Z-A)' },
-  { value: 'vote_average.desc', label: 'User Score (Highest)' },
-  { value: 'vote_average.asc', label: 'User Score (Lowest)' },
-  { value: 'vote_count.desc', label: 'Vote Count (Highest)' },
-  { value: 'vote_count.asc', label: 'Vote Count (Lowest)' },
-  { value: 'revenue.desc', label: 'Revenue (Highest)' },
-  { value: 'revenue.asc', label: 'Revenue (Lowest)' },
-] as const;
-
-const TV_SORT_OPTIONS = [
-  { value: 'popularity.desc', label: 'Popularity (High to Low)' },
-  { value: 'popularity.asc', label: 'Popularity (Low to High)' },
-  { value: 'first_air_date.desc', label: 'First Air Date (Newest)' },
-  { value: 'first_air_date.asc', label: 'First Air Date (Oldest)' },
-  { value: 'name.asc', label: 'Name (A-Z)' },
-  { value: 'name.desc', label: 'Name (Z-A)' },
-  { value: 'original_name.asc', label: 'Original Name (A-Z)' },
-  { value: 'original_name.desc', label: 'Original Name (Z-A)' },
-  { value: 'vote_average.desc', label: 'User Score (Highest)' },
-  { value: 'vote_average.asc', label: 'User Score (Lowest)' },
-  { value: 'vote_count.desc', label: 'Vote Count (Highest)' },
-  { value: 'vote_count.asc', label: 'Vote Count (Lowest)' },
-] as const;
-
 const TMDB_TV_STATUS_OPTIONS = [
   { value: '0', label: 'Returning Series' },
   { value: '1', label: 'Planned' },
@@ -217,6 +196,10 @@ const JOIN_MODE_OPTIONS = [
 
 const DATE_PRESET_OPTIONS: Array<{ value: Exclude<DatePresetKey, 'custom'>; label: string }> = [
   { value: 'today', label: 'Today' },
+  { value: 'next_7_days', label: 'Next 7 Days' },
+  { value: 'next_30_days', label: 'Next 30 Days' },
+  { value: 'next_3_months', label: 'Next 3 Months' },
+  { value: 'last_6_months', label: 'Last 6 Months' },
   { value: 'last_1_days', label: 'Last 1 Day' },
   { value: 'last_7_days', label: 'Last 7 Days' },
   { value: 'last_14_days', label: 'Last 14 Days' },
@@ -229,6 +212,7 @@ const DATE_PRESET_OPTIONS: Array<{ value: Exclude<DatePresetKey, 'custom'>; labe
   { value: 'last_year', label: 'Last 12 Months' },
   { value: 'last_5_years', label: 'Last 5 Years' },
   { value: 'last_10_years', label: 'Last 10 Years' },
+  { value: 'era_2020s', label: '2020s' },
   { value: 'era_2010s', label: '2010s' },
   { value: 'era_2000s', label: '2000s' },
   { value: 'era_1990s', label: '1990s' },
@@ -241,6 +225,8 @@ const RELATIVE_DATE_PRESET_KEYS: RelativeDatePresetKey[] = [
   'this_week',
   'this_month',
   'last_month',
+  'last_6_months',
+  'next_3_months',
   'this_year',
   'last_year',
   'last_5_years',
@@ -526,6 +512,27 @@ const NONE_VALUE = '__none__';
 const MAX_VOTE_COUNT = 5000;
 const MAX_RUNTIME_MINUTES = 400;
 
+const LATEST_YEAR = new Date().getFullYear() + 5;
+const YEAR_CHOICES = Array.from({ length: LATEST_YEAR - 1880 + 1 }, (_, i) => LATEST_YEAR - i);
+
+const TMDB_DEFAULTS = {
+  availability: '',
+  displayLanguage: '',
+  peopleRole: 'with_people' as 'with_people' | 'with_cast' | 'with_crew',
+  year: '',
+  timezone: '',
+  includeVideo: false,
+  unknownDates: false,
+  theatrical: false,
+  tvRegion: '',
+  tvReleaseTypes: '',
+  hideUnknownGenres: false,
+  certificationMax: '',
+  dropdown: 'genre',
+  randomize: false,
+  discoverOnly: false,
+};
+
 function toTmdbMediaType(type: CatalogMediaType): TmdbMediaType {
   return type === 'movie' ? 'movie' : 'tv';
 }
@@ -580,6 +587,7 @@ function formatLocalDateForInput(date: Date): string {
 
 const ROLLING_DAYS_PATTERN = /^(last|next)_(\d{1,5})_days$/;
 const MAX_ROLLING_DAYS = 36500;
+const ROLLING_YEARS_PATTERN = /^last_([1-9]\d?|100)_years$/;
 
 function rollingDaysOf(preset: string): { direction: 'last' | 'next'; days: number } | null {
   const match = ROLLING_DAYS_PATTERN.exec(preset);
@@ -592,6 +600,16 @@ function getDateRangeFromPreset(preset: Exclude<DatePresetKey, 'custom'>): { fro
   const now = new Date();
   const to = formatLocalDateForInput(now);
   const fromDate = new Date(now);
+  const years = ROLLING_YEARS_PATTERN.exec(preset);
+  const months = years ? -12 * Number(years[1]) : preset === 'last_year' ? -12
+    : preset === 'last_6_months' ? -6 : preset === 'next_3_months' ? 3 : 0;
+  if (months) {
+    const edge = new Date(now.getFullYear(), now.getMonth() + months + 1, 0);
+    edge.setDate(Math.min(now.getDate(), edge.getDate()));
+    return months < 0
+      ? { from: formatLocalDateForInput(edge), to }
+      : { from: to, to: formatLocalDateForInput(edge) };
+  }
 
   const rolling = rollingDaysOf(preset);
   if (rolling) {
@@ -628,15 +646,8 @@ function getDateRangeFromPreset(preset: Exclude<DatePresetKey, 'custom'>): { fro
       return { from: formatLocalDateForInput(fromDate), to };
     case 'this_year':
       return { from: `${now.getFullYear()}-01-01`, to: `${now.getFullYear()}-12-31` };
-    case 'last_year':
-      fromDate.setFullYear(fromDate.getFullYear() - 1);
-      return { from: formatLocalDateForInput(fromDate), to };
-    case 'last_5_years':
-      fromDate.setFullYear(fromDate.getFullYear() - 5);
-      return { from: formatLocalDateForInput(fromDate), to };
-    case 'last_10_years':
-      fromDate.setFullYear(fromDate.getFullYear() - 10);
-      return { from: formatLocalDateForInput(fromDate), to };
+    case 'era_2020s':
+      return { from: '2020-01-01', to: '2029-12-31' };
     case 'era_2010s':
       return { from: '2010-01-01', to: '2019-12-31' };
     case 'era_2000s':
@@ -652,12 +663,16 @@ function getDateRangeFromPreset(preset: Exclude<DatePresetKey, 'custom'>): { fro
 }
 
 function isRelativeDatePreset(preset: DatePresetKey): preset is RelativeDatePresetKey {
-  return RELATIVE_DATE_PRESET_KEYS.includes(preset as RelativeDatePresetKey) || rollingDaysOf(preset) !== null;
+  return RELATIVE_DATE_PRESET_KEYS.includes(preset as RelativeDatePresetKey) || ROLLING_YEARS_PATTERN.test(preset) || rollingDaysOf(preset) !== null;
 }
 
 /** The preset buttons, and a rolling window of any number of days back or ahead. */
 function DatePresetPicker({ value, onPick }: { value: DatePresetKey; onPick: (preset: Exclude<DatePresetKey, 'custom'>) => void }) {
   const current = rollingDaysOf(value);
+  const [years, setYears] = useState('');
+  useEffect(() => {
+    setYears(ROLLING_YEARS_PATTERN.exec(value)?.[1] || '');
+  }, [value]);
   const listed = DATE_PRESET_OPTIONS.some((option) => option.value === value);
   const [direction, setDirection] = useState<'last' | 'next'>(current?.direction ?? 'last');
   const [days, setDays] = useState<string>(current ? String(current.days) : '');
@@ -718,6 +733,17 @@ function DatePresetPicker({ value, onPick }: { value: DatePresetKey; onPick: (pr
         >
           Use
         </Button>
+        <div className="flex items-center gap-2">
+          <span className="text-sm text-muted-foreground">Last</span>
+          <Input type="number" min={1} max={100} value={years} placeholder="3" className="h-8 w-20"
+            aria-label="Number of years" onChange={event => setYears(event.target.value)} />
+          <span className="text-sm text-muted-foreground">years</span>
+          <Button type="button" size="sm" variant={value === `last_${years}_years` ? 'default' : 'outline'}
+            disabled={!ROLLING_YEARS_PATTERN.test(`last_${years}_years`)}
+            onClick={() => onPick(`last_${Number(years)}_years`)}>
+            Use
+          </Button>
+        </div>
       </div>
     </div>
   );
@@ -895,7 +921,7 @@ function buildTmdbDiscoverWebUrl(
 ): string {
   const search = new URLSearchParams();
   Object.entries(params).forEach(([key, value]) => {
-    if (value === undefined || value === null || value === '') return;
+    if (key.startsWith('_') || value === undefined || value === null || value === '') return;
     search.append(key, String(value));
   });
   return `https://www.themoviedb.org/discover/${mediaType === 'movie' ? 'movie' : 'tv'}?${search.toString()}`;
@@ -964,6 +990,19 @@ function resolveTvdbLanguageCode(languageItem: any): string {
 
 function resolveTvdbCountryCode(countryItem: any): string {
   return normalizeTvdbCode(countryItem?.id) || normalizeTvdbCode(countryItem?.shortCode);
+}
+
+function CatalogSwitch({ label, checked, onChange }: {
+  label: string;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <label className="flex items-center justify-between gap-2 rounded-md border p-3 text-sm font-medium">
+      {label}
+      <Switch aria-label={label} checked={checked} onCheckedChange={onChange} />
+    </label>
+  );
 }
 
 function LabelWithTooltip({
@@ -1055,12 +1094,15 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
   const [pendingIncludeGenreId, setPendingIncludeGenreId] = useState<string>('');
   const [pendingExcludeGenreId, setPendingExcludeGenreId] = useState<string>('');
 
+  const [tmdbFilters, setTmdbFilters] = useState(TMDB_DEFAULTS);
+  const changeTmdbFilters = (patch: Partial<typeof TMDB_DEFAULTS>) =>
+    setTmdbFilters(prev => ({ ...prev, ...patch }));
   const [originalLanguage, setOriginalLanguage] = useState('');
   const [originCountry, setOriginCountry] = useState('');
   const [releaseRegion, setReleaseRegion] = useState('');
   const [certificationCountry, setCertificationCountry] = useState('');
   const [certificationValue, setCertificationValue] = useState('');
-  const [certificationMode, setCertificationMode] = useState<'exact' | 'lte' | 'gte'>('exact');
+  const [certificationMode, setCertificationMode] = useState<'exact' | 'lte' | 'gte' | 'range'>('exact');
 
   const [watchRegion, setWatchRegion] = useState('');
   const [watchProviders, setWatchProviders] = useState<SelectionItem[]>([]);
@@ -1334,6 +1376,8 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     discoverSource,
+    tmdbFilters,
+    certificationOptions,
     simklMediaType,
     sortBy,
     tvdbSortDirection,
@@ -1449,6 +1493,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
   }, [discoverParamsPreview, discoverSource]);
 
   const resetState = () => {
+    setTmdbFilters(TMDB_DEFAULTS);
     setDiscoverSource('tmdb');
     setCatalogName('');
     setCatalogType('movie');
@@ -1645,6 +1690,13 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     resetState();
 
     const fs = editingCatalog.metadata?.discover?.formState;
+    setTmdbFilters({
+      ...TMDB_DEFAULTS,
+      ...fs?.tmdbFilters,
+      // These may have changed from the main catalog list since the last edit.
+      randomize: editingCatalog.randomizePerPage === true,
+      discoverOnly: editingCatalog.showInHome === false,
+    });
     if (!fs) return;
   
     // Shared
@@ -1801,6 +1853,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     const fs = customizeTemplate.formState;
     if (!fs) return;
     resetState();
+    if (fs.tmdbFilters) setTmdbFilters({ ...TMDB_DEFAULTS, ...fs.tmdbFilters });
     setCatalogName(customizeTemplate.name);
     setDiscoverSource(customizeTemplate.source as DiscoverSource);
     setCatalogType(customizeTemplate.catalogType as CatalogMediaType);
@@ -1894,6 +1947,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     setPendingExcludeGenreId('');
     setCertificationCountry('');
     setCertificationValue('');
+    setCertificationMode('exact');
     setPeopleQuery('');
     setPeopleResults([]);
     setSelectedPeople([]);
@@ -2305,7 +2359,40 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     label: item.name || item.title || `ID ${item.id}`
   });
 
+  function serializeTmdbParams(params: Record<string, string | number | boolean>) {
+    return applyDynamicTmdbDateTokens(
+      params, catalogType, movieDatePreset, seriesDatePreset, airDatePreset, releasedOnly,
+      tmdbMovieReleaseTypes.length > 0, Boolean(primaryReleaseFrom || primaryReleaseTo),
+      { movie: movieDateEnds, series: seriesDateEnds, airDate: airDateEnds }
+    );
+  }
+
+  function validTmdbSelections() {
+    if (discoverSource !== 'tmdb') return true;
+    if (tmdbFilters.year && !/^[1-9]\d{3}$/.test(tmdbFilters.year)) {
+      toast.error('Enter a four-digit year.');
+      return false;
+    }
+    if (yearRange.from && yearRange.to && yearRange.from > yearRange.to) {
+      toast.error('The start of the date range must come before its end.');
+      return false;
+    }
+    if (tmdbFilters.dropdown === 'certification' && !certificationOptions.length) {
+      toast.error('Choose a certification country with available ratings for the Stremio dropdown.');
+      return false;
+    }
+    if (catalogType === 'movie' && certificationMode === 'range') {
+      const index = (code: string) => certificationOptions.findIndex(item => item.certification === code);
+      if (index(certificationValue) < 0 || index(tmdbFilters.certificationMax) < index(certificationValue)) {
+        toast.error('Choose both ratings, from lowest to highest.');
+        return false;
+      }
+    }
+    return true;
+  }
+
   const handlePreview = async () => {
+    if (!validTmdbSelections()) return;
     setIsPreviewLoading(true);
     setShowPreview(true);
     try {
@@ -2317,7 +2404,9 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
         const mediaType = catalogType === 'movie' ? 'movie' : 'tv';
         const queryParams = new URLSearchParams();
         queryParams.set('type', mediaType);
-        for (const [key, value] of Object.entries(params)) {
+        if (config.timezone) queryParams.set('_timezone', config.timezone);
+        if (config.language) queryParams.set('language', config.language);
+        for (const [key, value] of Object.entries(serializeTmdbParams(params))) {
           queryParams.set(key, String(value));
         }
         if (config.apiKeys?.tmdb) queryParams.set('apikey', config.apiKeys.tmdb);
@@ -2325,6 +2414,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
   
         const res = await fetch(`/api/tmdb/discover/preview?${queryParams.toString()}`);
         const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'TMDB preview failed');
         results = data.results || [];
         totalResults = data.total_results || 0;
   
@@ -2607,9 +2697,40 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
       params.with_origin_country = originCountry;
     }
 
+    if (tmdbFilters.displayLanguage) params.language = tmdbFilters.displayLanguage;
+    if (tmdbFilters.hideUnknownGenres) params._hideUnknownGenres = true;
+    if (tmdbFilters.year) {
+      params[catalogType === 'movie' ? 'primary_release_year' : 'first_air_date_year'] = Number(tmdbFilters.year);
+    }
+    if (tmdbFilters.dropdown !== 'genre') {
+      params._dropdown = tmdbFilters.dropdown;
+      if (tmdbFilters.dropdown === 'certification') {
+        params._ratingCountry = certificationCountry;
+        params._ratings = certificationOptions.map(item => item.certification).join('|');
+      }
+    }
+    if (catalogType === 'series') {
+      if (tmdbFilters.unknownDates) params.include_null_first_air_dates = true;
+      if (tmdbFilters.theatrical) params.screened_theatrically = true;
+      if (tmdbFilters.timezone) params.timezone = tmdbFilters.timezone;
+      if (tmdbFilters.tvRegion) {
+        params.region = tmdbFilters.tvRegion;
+        if (tmdbFilters.tvReleaseTypes) params.with_release_type = tmdbFilters.tvReleaseTypes;
+      }
+      if (certificationCountry && certificationValue) {
+        params._tvCountry = certificationCountry;
+        params._tvRatings = certificationValue;
+      }
+    } else if (tmdbFilters.includeVideo) {
+      params.include_video = true;
+    }
+
     if (catalogType === 'movie' && certificationCountry && certificationValue) {
       params.certification_country = certificationCountry;
-      if (certificationMode === 'lte') {
+      if (certificationMode === 'range') {
+        params['certification.gte'] = certificationValue;
+        params['certification.lte'] = tmdbFilters.certificationMax;
+      } else if (certificationMode === 'lte') {
         params['certification.lte'] = certificationValue;
       } else if (certificationMode === 'gte') {
         params['certification.gte'] = certificationValue;
@@ -2619,7 +2740,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     }
 
     if (catalogType === 'movie' && selectedPeople.length > 0) {
-      params.with_people = joinSelectionValues(selectedPeople, peopleJoinMode);
+      params[tmdbFilters.peopleRole] = joinSelectionValues(selectedPeople, peopleJoinMode);
     }
 
     if (withCompanies.length > 0) {
@@ -2642,10 +2763,12 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
 
     if (watchRegion) {
       params.watch_region = watchRegion;
-    }
-    if (watchProviders.length > 0) {
-      params.with_watch_providers = joinSelectionValues(watchProviders, providerJoinMode);
-      params.with_watch_monetization_types = 'flatrate|free|ads|rent|buy';
+      if (tmdbFilters.availability || watchProviders.length) {
+        params.with_watch_monetization_types = tmdbFilters.availability || TMDB_AVAILABILITY.map(item => item.value).join('|');
+      }
+      if (watchProviders.length > 0) {
+        params.with_watch_providers = joinSelectionValues(watchProviders, providerJoinMode);
+      }
     }
     if (withoutWatchProviders.length > 0) {
       params.without_watch_providers = joinSelectionValues(withoutWatchProviders, 'or');
@@ -2748,6 +2871,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     // TMDB-only
     if (discoverSource === 'tmdb') {
       Object.assign(state, {
+        tmdbFilters,
         includeAdult,
         releasedOnly,
         tmdbTvStatuses,
@@ -2897,6 +3021,31 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     range.setPreset(preset);
   };
 
+  // A year range edits the same bounds as the date controls. This keeps
+  // restored catalogs and rolling presets from applying a second hidden range.
+  const yearRange = dateRanges[catalogType];
+  const renderYearBound = (end: 'from' | 'to') => {
+    const suffix = end === 'from' ? '-01-01' : '-12-31';
+    const date = yearRange[end];
+    const label = end === 'from' ? 'From year' : 'Through year';
+    const selected = yearRange.preset === 'custom' && yearRange.ends[end] === null && date.endsWith(suffix)
+      ? date.slice(0, 4) : NONE_VALUE;
+    return (
+      <div className="space-y-2">
+        <Label>{label}</Label>
+        <Select value={selected} onValueChange={value => {
+          setDateEnd(catalogType, end, { date: value === NONE_VALUE ? '' : value + suffix });
+        }}>
+          <SelectTrigger aria-label={label}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NONE_VALUE}>{date ? 'Use date below' : 'Any year'}</SelectItem>
+            {YEAR_CHOICES.map(year => <SelectItem key={year} value={String(year)}>{year}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+    );
+  };
+
   const handleAddGenre = (mode: 'include' | 'exclude', selectedGenreId?: string) => {
     const genreId = selectedGenreId ?? (mode === 'include' ? pendingIncludeGenreId : pendingExcludeGenreId);
     if (!genreId) return;
@@ -2931,6 +3080,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
   };
 
   const handleCreateCatalog = () => {
+    if (!validTmdbSelections()) return;
     if (!catalogName.trim()) {
       toast.error('Catalog name is required');
       return;
@@ -2939,9 +3089,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
     setIsSaving(true);
     try {
       const params = buildDiscoverParams();
-      const persistedParams = discoverSource === 'tmdb'
-        ? applyDynamicTmdbDateTokens(params, catalogType, movieDatePreset, seriesDatePreset, airDatePreset, releasedOnly, tmdbMovieReleaseTypes.length > 0, Boolean(primaryReleaseFrom || primaryReleaseTo), { movie: movieDateEnds, series: seriesDateEnds, airDate: airDateEnds })
-        : params;
+      const persistedParams = discoverSource === 'tmdb' ? serializeTmdbParams(params) : params;
       const formState = buildFormState();
   
       // Reuse existing ID when editing, generate new one when creating
@@ -3016,16 +3164,16 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
           : discoverSource === 'simkl' ? simklCatalogType : catalogType,
         name: catalogName.trim(),
         enabled: editingCatalog?.enabled ?? true,
-        showInHome: editingCatalog?.showInHome ?? true,
+        showInHome: discoverSource === 'tmdb' ? !tmdbFilters.discoverOnly : editingCatalog?.showInHome ?? true,
         source: discoverSource,
         cacheTTL: resolveCatalogTTL(cacheTTL, 300),
         // Preserve existing settings when editing
         ...(editingCatalog?.enableRatingPosters !== undefined && {
           enableRatingPosters: editingCatalog.enableRatingPosters
         }),
-        ...(editingCatalog?.randomizePerPage !== undefined && {
-          randomizePerPage: editingCatalog.randomizePerPage
-        }),
+        ...(discoverSource === 'tmdb'
+          ? { randomizePerPage: tmdbFilters.randomize }
+          : editingCatalog?.randomizePerPage !== undefined && { randomizePerPage: editingCatalog.randomizePerPage }),
         ...(editingCatalog?.tags?.length && { tags: editingCatalog.tags }),
         ...(editingCatalog?.mergedInto && { mergedInto: editingCatalog.mergedInto }),
         ...(displayType && { displayType }),
@@ -3102,6 +3250,11 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
             </button>
           </Badge>
         ))}
+        {codes.length > 1 && (
+          <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={() => onChange('')}>
+            Clear all
+          </button>
+        )}
       </div>
     );
   };
@@ -3257,7 +3410,15 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                         </SelectContent>
                       </Select>
                     ) : (
-                      <Select value={catalogType} onValueChange={(value: CatalogMediaType) => setCatalogType(value)}>
+                      <Select value={catalogType} onValueChange={(value: CatalogMediaType) => {
+                        setCatalogType(value);
+                        if (discoverSource === 'tmdb') {
+                          setCertificationCountry('');
+                          setCertificationValue('');
+                          setCertificationMode('exact');
+                          changeTmdbFilters({ year: '', certificationMax: '', dropdown: 'genre' });
+                        }
+                      }}>
                         <SelectTrigger>
                           <SelectValue />
                         </SelectTrigger>
@@ -3999,6 +4160,38 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                       </div>
                       <Switch checked={includeAdult} onCheckedChange={setIncludeAdult} />
                     </div>
+                    {catalogType === 'movie' ? (
+                      <CatalogSwitch label="Include video content" checked={tmdbFilters.includeVideo}
+                        onChange={includeVideo => changeTmdbFilters({ includeVideo })} />
+                    ) : (
+                      <>
+                        <CatalogSwitch label="Include unknown first air dates" checked={tmdbFilters.unknownDates}
+                          onChange={unknownDates => changeTmdbFilters({ unknownDates })} />
+                        <CatalogSwitch label="Screened theatrically" checked={tmdbFilters.theatrical}
+                          onChange={theatrical => changeTmdbFilters({ theatrical })} />
+                      </>
+                    )}
+                    <CatalogSwitch label="Hide titles without genres" checked={tmdbFilters.hideUnknownGenres}
+                      onChange={hideUnknownGenres => changeTmdbFilters({ hideUnknownGenres })} />
+                    <CatalogSwitch label="Randomize results" checked={tmdbFilters.randomize}
+                      onChange={randomize => changeTmdbFilters({ randomize })} />
+                    <CatalogSwitch label="Discover only (hide from Home)" checked={tmdbFilters.discoverOnly}
+                      onChange={discoverOnly => changeTmdbFilters({ discoverOnly })} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Stremio Discover dropdown</Label>
+                    <Select value={tmdbFilters.dropdown} onValueChange={dropdown => changeTmdbFilters({ dropdown })}>
+                      <SelectTrigger aria-label="Stremio Discover dropdown"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="genre">Genre</SelectItem>
+                        <SelectItem value="year">Year</SelectItem>
+                        <SelectItem value="sort">Sort by</SelectItem>
+                        <SelectItem value="certification">Age rating</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    {tmdbFilters.dropdown === 'certification' && (
+                      <p className="text-xs text-muted-foreground">Select a certification country below to populate this dropdown.</p>
+                    )}
                   </div>
                   {catalogType === 'series' && (
                     <div className="space-y-2">
@@ -4253,10 +4446,10 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
             {(discoverSource === 'tmdb' || discoverSource === 'tvdb') && (
               <Card>
               <CardHeader>
-                <CardTitle className="text-base">Reference Filters</CardTitle>
+                <CardTitle className="text-base">Languages, Countries, Genres and Ratings</CardTitle>
                 <CardDescription>
                   {discoverSource === 'tmdb'
-                    ? 'Select genres, languages, countries, and ratings from TMDB reference data.'
+                    ? 'Pick one or more original languages and countries of origin. Titles must match at least one choice in each group you set.'
                     : 'Select genres, original language, country of origin, and content ratings from TVDB reference data.'}
                 </CardDescription>
               </CardHeader>
@@ -4336,7 +4529,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                         <>
                           <div className="space-y-2">
                             <LabelWithTooltip tooltip="Titles originally in any of the selected languages.">
-                              Original Languages
+                              Original Languages {originalLanguage && `(${splitCodes(originalLanguage).length})`}
                             </LabelWithTooltip>
                             <Select value={NONE_VALUE} onValueChange={(value) => { if (value !== NONE_VALUE) setOriginalLanguage(prev => toggleCode(prev, value)); }}>
                               <SelectTrigger>
@@ -4358,7 +4551,7 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                           </div>
                           <div className="space-y-2">
                             <LabelWithTooltip tooltip="Titles from any of the selected countries.">
-                              Origin Countries
+                              Countries of Origin {originCountry && `(${splitCodes(originCountry).length})`}
                             </LabelWithTooltip>
                             <Select value={NONE_VALUE} onValueChange={(value) => { if (value !== NONE_VALUE) setOriginCountry(prev => toggleCode(prev, value)); }}>
                               <SelectTrigger>
@@ -4377,6 +4570,21 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                               const match = sortedCountries.find(country => country.iso_3166_1 === code);
                               return match ? (match.english_name || code) : code;
                             }, setOriginCountry)}
+                          </div>
+                          <div className="space-y-2">
+                            <LabelWithTooltip tooltip="Request translated titles and descriptions for this catalog where available. This does not filter titles.">
+                              Display Language
+                            </LabelWithTooltip>
+                            <Select value={tmdbFilters.displayLanguage || NONE_VALUE}
+                              onValueChange={value => changeTmdbFilters({ displayLanguage: value === NONE_VALUE ? '' : value })}>
+                              <SelectTrigger aria-label="Display language"><SelectValue /></SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value={NONE_VALUE}>Profile default ({config.language})</SelectItem>
+                                {languageOptions.map(option => (
+                                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
                           </div>
                         </>
                       ) : (
@@ -4415,6 +4623,41 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                         </div>
                         </>
                       )}
+                      {catalogType === 'series' && discoverSource === 'tmdb' && (
+                        <div className="space-y-2 md:col-span-2">
+                          <Label>Regional Appearance (experimental)</Label>
+                          <Select value={tmdbFilters.tvRegion || NONE_VALUE} onValueChange={value => {
+                            changeTmdbFilters({ tvRegion: value === NONE_VALUE ? '' : value, tvReleaseTypes: '' });
+                          }}>
+                            <SelectTrigger aria-label="TV release region"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value={NONE_VALUE}>Worldwide</SelectItem>
+                              {sortedCountries.map(country => (
+                                <SelectItem key={country.iso_3166_1} value={country.iso_3166_1}>
+                                  {country.english_name || country.iso_3166_1} ({country.iso_3166_1})
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          {tmdbFilters.tvRegion && (
+                            <div className="flex flex-wrap gap-2">
+                              {TMDB_MOVIE_RELEASE_TYPE_OPTIONS.filter(item => ['1', '4', '6'].includes(item.value)).map(({ value, label }) => {
+                                const active = splitCodes(tmdbFilters.tvReleaseTypes).includes(value);
+                                return (
+                                  <Button key={value} type="button" size="sm" aria-pressed={active}
+                                    variant={active ? 'default' : 'outline'}
+                                    onClick={() => changeTmdbFilters({ tvReleaseTypes: toggleCode(tmdbFilters.tvReleaseTypes, value) })}>
+                                    {label}
+                                  </Button>
+                                );
+                              })}
+                            </div>
+                          )}
+                          <p className="text-xs text-muted-foreground">
+                            TMDB may ignore release region and type for TV. Use Watch Region for streaming availability.
+                          </p>
+                        </div>
+                      )}
                       {catalogType === 'movie' && discoverSource === 'tmdb' && (
                         <div className="space-y-2">
                           <Label>Release Region (Movies)</Label>
@@ -4435,45 +4678,62 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                       )}
                     </div>
 
-                    {(discoverSource === 'tmdb' ? catalogType === 'movie' : true) && (
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <div className="space-y-2">
-                          {discoverSource === 'tmdb' ? (
-                            <LabelWithTooltip tooltip="Pick the country first. Certification values depend on this country and can differ between regions.">
-                              Certification Country
-                            </LabelWithTooltip>
-                          ) : (
-                            <Label>Rating Country</Label>
-                          )}
-                          <Select
-                            value={certificationCountry || NONE_VALUE}
-                            onValueChange={(value) => {
-                              const next = value === NONE_VALUE ? '' : value;
-                              setCertificationCountry(next);
-                              setCertificationValue('');
-                            }}
-                          >
-                            <SelectTrigger>
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value={NONE_VALUE}>None</SelectItem>
-                              {sortedCountries.map(country => (
-                                <SelectItem key={country.iso_3166_1} value={country.iso_3166_1}>
-                                  {(country.english_name || country.iso_3166_1)} ({country.iso_3166_1.toUpperCase()})
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <div className="space-y-2">
-                          {discoverSource === 'tmdb' ? (
-                            <LabelWithTooltip tooltip="Applies the age/content rating for the selected certification country (for example PG-13, R, 15).">
-                              Certification
-                            </LabelWithTooltip>
-                          ) : (
-                            <Label>Content Rating</Label>
-                          )}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div className="space-y-2">
+                        {discoverSource === 'tmdb' ? (
+                          <LabelWithTooltip tooltip="Pick the country first. Certification values depend on this country and can differ between regions.">
+                            Certification Country
+                          </LabelWithTooltip>
+                        ) : (
+                          <Label>Rating Country</Label>
+                        )}
+                        <Select
+                          value={certificationCountry || NONE_VALUE}
+                          onValueChange={(value) => {
+                            const next = value === NONE_VALUE ? '' : value;
+                            setCertificationCountry(next);
+                            setCertificationValue('');
+                            setCertificationMode('exact');
+                            if (discoverSource === 'tmdb') changeTmdbFilters({ certificationMax: '' });
+                          }}
+                        >
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value={NONE_VALUE}>None</SelectItem>
+                            {sortedCountries.filter(country => discoverSource === 'tvdb'
+                              || references?.certifications?.[country.iso_3166_1]?.length).map(country => (
+                              <SelectItem key={country.iso_3166_1} value={country.iso_3166_1}>
+                                {(country.english_name || country.iso_3166_1)} ({country.iso_3166_1.toUpperCase()})
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-2">
+                        {discoverSource === 'tmdb' ? (
+                          <LabelWithTooltip tooltip="Applies the age/content rating for the selected certification country (for example PG-13, R, 15).">
+                            Certification
+                          </LabelWithTooltip>
+                        ) : (
+                          <Label>Content Rating</Label>
+                        )}
+                        {discoverSource === 'tmdb' && (catalogType === 'series' || certificationMode === 'exact') ? (
+                          <div className="flex flex-wrap gap-2">
+                            {!certificationCountry && <p className="text-xs text-muted-foreground">Choose a country first.</p>}
+                            {certificationOptions.map(({ certification }) => {
+                              const active = splitCodes(certificationValue).includes(certification);
+                              return (
+                                <Button key={certification} type="button" size="sm" aria-pressed={active}
+                                  variant={active ? 'default' : 'outline'}
+                                  onClick={() => setCertificationValue(prev => toggleCode(prev, certification))}>
+                                  {certification}
+                                </Button>
+                              );
+                            })}
+                          </div>
+                        ) : (
                           <Select
                             value={certificationValue || NONE_VALUE}
                             onValueChange={(value) => setCertificationValue(value === NONE_VALUE ? '' : value)}
@@ -4491,30 +4751,52 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                               ))}
                             </SelectContent>
                           </Select>
-                        </div>
-                        {discoverSource === 'tmdb' && (
-                          <div className="space-y-2">
-                            <LabelWithTooltip tooltip="Exact: only this rating. Maximum: this rating and below. Minimum: this rating and above.">
-                              Filter Mode
-                            </LabelWithTooltip>
-                            <Select
-                              value={certificationMode}
-                              onValueChange={(value) => setCertificationMode(value as 'exact' | 'lte' | 'gte')}
-                              disabled={!certificationValue}
-                            >
-                              <SelectTrigger>
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="exact">Exact</SelectItem>
-                                <SelectItem value="lte">Maximum (up to)</SelectItem>
-                                <SelectItem value="gte">Minimum (at least)</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
+                        )}
+                        {discoverSource === 'tmdb' && catalogType === 'movie' && certificationMode === 'range' && (
+                          <Select value={tmdbFilters.certificationMax || NONE_VALUE}
+                            onValueChange={value => changeTmdbFilters({ certificationMax: value === NONE_VALUE ? '' : value })}>
+                            <SelectTrigger aria-label="Maximum certification"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value={NONE_VALUE}>Choose maximum</SelectItem>
+                              {certificationOptions.map(item => (
+                                <SelectItem key={item.certification} value={item.certification}>{item.certification}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
                         )}
                       </div>
-                    )}
+                      {discoverSource === 'tmdb' && catalogType === 'series' && certificationCountry && (
+                        <p className="text-xs text-muted-foreground">
+                          TV ratings use extra TMDB requests, cached for seven days. Preview checks the first page.
+                        </p>
+                      )}
+                      {discoverSource === 'tmdb' && catalogType === 'movie' && (
+                        <div className="space-y-2">
+                          <LabelWithTooltip tooltip="Select any number of exact ratings, a minimum, a maximum or an inclusive range.">
+                            Filter Mode
+                          </LabelWithTooltip>
+                          <Select
+                            value={certificationMode}
+                            onValueChange={(value: typeof certificationMode) => {
+                              setCertificationMode(value);
+                              setCertificationValue(prev => splitCodes(prev)[0] || '');
+                              changeTmdbFilters({ certificationMax: '' });
+                            }}
+                            disabled={!certificationCountry}
+                          >
+                            <SelectTrigger>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="exact">Any selected rating</SelectItem>
+                              <SelectItem value="range">Range</SelectItem>
+                              <SelectItem value="lte">Maximum (up to)</SelectItem>
+                              <SelectItem value="gte">Minimum (at least)</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      )}
+                    </div>
                   </>
                 )}
               </CardContent>
@@ -4540,8 +4822,16 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                 {discoverSource === 'tmdb' && catalogType === 'movie' && (
                   <div className="space-y-2" ref={peopleSearchRef}>
                     <Label>People ({selectedPeople.length})</Label>
+                    <Select value={tmdbFilters.peopleRole} onValueChange={(peopleRole: typeof tmdbFilters.peopleRole) => changeTmdbFilters({ peopleRole })}>
+                      <SelectTrigger aria-label="People roles"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="with_people">Cast or crew</SelectItem>
+                        <SelectItem value="with_cast">Cast only</SelectItem>
+                        <SelectItem value="with_crew">Crew only</SelectItem>
+                      </SelectContent>
+                    </Select>
                     <div className="space-y-2">
-                      <LabelWithTooltip tooltip="OR matches titles with any selected person. AND requires all selected people to be attached as cast or crew.">
+                      <LabelWithTooltip tooltip="OR matches any selected person. AND requires every selected person in the chosen role.">
                         People Match Mode
                       </LabelWithTooltip>
                       <Select value={peopleJoinMode} onValueChange={(value: JoinMode) => setPeopleJoinMode(value)}>
@@ -5524,12 +5814,31 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
+                <div className="space-y-2">
+                  <Label>Availability</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {TMDB_AVAILABILITY.map(({ value, label }) => {
+                      const active = splitCodes(tmdbFilters.availability).includes(value);
+                      return (
+                        <Button type="button" key={value} size="sm" aria-pressed={active} disabled={!watchRegion}
+                          variant={active ? 'default' : 'outline'}
+                          onClick={() => changeTmdbFilters({ availability: toggleCode(tmdbFilters.availability, value) })}>
+                          {label}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {watchRegion ? 'Choose any combination. Leave empty to allow all types.' : 'Select a watch region to filter by availability.'}
+                  </p>
+                </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div className="space-y-2">
                     <Label>Watch Region</Label>
                     <Select value={watchRegion || NONE_VALUE} onValueChange={(value) => {
                       const regionValue = value === NONE_VALUE ? '' : value;
                       setWatchRegion(regionValue);
+                      if (!regionValue) changeTmdbFilters({ availability: '' });
                       setWatchProviders([]);
                       setWithoutWatchProviders([]);
                     }}>
@@ -5727,6 +6036,16 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                         {runtimeRange[0]} - {runtimeRange[1]}
                       </span>
                     </div>
+                    <div className="flex flex-wrap gap-2">
+                      {([[0, 60], [90, 120], [150, MAX_RUNTIME_MINUTES], [180, MAX_RUNTIME_MINUTES], [0, MAX_RUNTIME_MINUTES]] as const)
+                        .map(([min, max]) => (
+                          <Button key={`${min}-${max}`} type="button" size="sm"
+                            variant={runtimeRange[0] === min && runtimeRange[1] === max ? 'default' : 'outline'}
+                            onClick={() => setRuntimeRange([min, max])}>
+                            {max === MAX_RUNTIME_MINUTES ? (min ? `${min}+` : 'Any') : min ? `${min}–${max}` : `Up to ${max}`}
+                          </Button>
+                        ))}
+                    </div>
                     <div className="space-y-2">
                       <div className="space-y-1">
                         <p className="text-xs text-muted-foreground">Minimum</p>
@@ -5754,6 +6073,31 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                       </div>
                     </div>
                   </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="tmdb-exact-year">{catalogType === 'movie' ? 'Primary Release Year' : 'First Air Year'}</Label>
+                    <Input id="tmdb-exact-year" type="number" placeholder="Any year" min={1000} max={9999}
+                      value={tmdbFilters.year} onChange={event => changeTmdbFilters({ year: event.target.value })} />
+                  </div>
+                  {renderYearBound('from')}
+                  {renderYearBound('to')}
+                  {catalogType === 'series' && (
+                    <div className="space-y-2">
+                      <Label>TV Time Zone</Label>
+                      <Select value={tmdbFilters.timezone || NONE_VALUE}
+                        onValueChange={value => changeTmdbFilters({ timezone: value === NONE_VALUE ? '' : value })}>
+                        <SelectTrigger aria-label="TV time zone"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={NONE_VALUE}>Profile default ({config.timezone || 'UTC'})</SelectItem>
+                          {timezoneOptionsWith(tmdbFilters.timezone).map(option => (
+                            <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
                 </div>
 
                 {catalogType === 'movie' ? (
@@ -5908,7 +6252,9 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
                   </div>
                 ) : (
                   <p className="text-sm text-muted-foreground text-center py-4">
-                    No results found with current filters. Try broadening your criteria.
+                    {discoverSource === 'tmdb' && (tmdbFilters.hideUnknownGenres || (catalogType === 'series' && certificationValue))
+                      ? 'No matches on the first TMDB page. The catalog checks additional pages.'
+                      : 'No results found with current filters. Try broadening your criteria.'}
                   </p>
                 )}
               </CardContent>

@@ -54,6 +54,7 @@ const { readWholeCatalog, shuffledPage } = require("./utils/wholeShuffle");
 const { randomPage } = require("./utils/randomPages");
 const { isLandscapeCatalogConfig } = require("./utils/catalogPosterShape");
 const { getFavorites, getWatchList } = require("./lib/getPersonalLists");
+const { filterDiscoverItems, hasLocalFilters, localDiscoverFilters } = require('./lib/tmdbDiscoverFilters');
 const { resolveDynamicTmdbDiscoverParams } = require('./lib/tmdbDiscoverDateTokens');
 const { applyCatalogKeyArgs, applyCatalogKeyStamps, hiddenCatalogGenre } = require('./lib/catalogKeyArgs');
 const { blurImage, convertBannerToBackground, normaliseBannerOptions } = require('./utils/imageProcessor');
@@ -2980,15 +2981,16 @@ addon.get("/api/tmdb/discover/preview", async (req, res) => {
     const config = { apiKeys: { tmdb: tmdbApiKey } };
 
     // Pass through all query params except internal ones
+    const filters = localDiscoverFilters(queryParams, mediaType === 'tv');
     const params = {};
     const skipKeys = new Set(['type', 'apikey', 'userUUID']);
     for (const [key, value] of Object.entries(queryParams)) {
-      if (!skipKeys.has(key) && value !== undefined && value !== '') {
+      if (!key.startsWith('_') && !skipKeys.has(key) && value !== undefined && value !== '') {
         params[key] = value;
       }
     }
     const resolvedParams = resolveDynamicTmdbDiscoverParams(params, {
-      timezone: typeof req.query?.timezone === 'string' ? req.query.timezone : undefined
+      timezone: typeof queryParams.timezone === 'string' ? queryParams.timezone : queryParams._timezone
     });
     resolvedParams.page = 1;
 
@@ -2996,7 +2998,8 @@ addon.get("/api/tmdb/discover/preview", async (req, res) => {
       ? await moviedb.discoverMovie(resolvedParams, config)
       : await moviedb.discoverTv(resolvedParams, config);
 
-    const results = (response?.results || []).map(item => ({
+    const items = await filterDiscoverItems(response?.results || [], filters, id => moviedb.tvContentRatings(id, config));
+    const results = items.map(item => ({
       id: item.id,
       title: item.title || item.name,
       poster_path: item.poster_path,
@@ -3004,7 +3007,7 @@ addon.get("/api/tmdb/discover/preview", async (req, res) => {
       release_date: item.release_date || item.first_air_date,
     }));
 
-    return res.json({ results, total_results: response?.total_results || 0 });
+    return res.json({ results, total_results: hasLocalFilters(filters) ? null : response?.total_results || 0 });
   } catch (error) {
     consola.error("[TMDB Discover Preview] Error:", error.message);
     return res.status(error.response?.status || 500).json({ error: error.message });
